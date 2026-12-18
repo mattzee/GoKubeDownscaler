@@ -282,6 +282,13 @@ afterwards.
 The Go suite runs the downscaler as in 3b, so the health checks in
 4.2 need 3b; the rest also works with 3a.
 
+CI runs the same suite on a kind cluster:
+[`.github/workflows/e2e.yaml`](../../.github/workflows/e2e.yaml) runs on pull
+requests and pushes that touch the controller, chart or tests, and can be started
+by hand from the Actions tab.
+The evidence report goes to the job summary, and `e2e.log` and
+`e2e-report.md` are kept as the `e2e-output` artifact.
+
 A snapshot of everything the tests look at:
 
 ```bash

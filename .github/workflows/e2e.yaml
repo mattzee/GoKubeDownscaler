@@ -1,0 +1,122 @@
+name: E2E tests (kind)
+
+# Runs test/e2e against a throwaway kind cluster. The suite installs
+# cert-manager, the operators, the sample workloads and the downscaler built
+# from this checkout itself (see deployments/local/README.md), so the workflow
+# only has to provide a kind cluster and the CLIs the suite calls:
+# docker, kind, kubectl and helm.
+
+on:
+  workflow_dispatch:
+    inputs:
+      downscaler_logs:
+        description: "Stream the downscaler's logs: off, info or debug"
+        required: false
+        default: info
+        type: choice
+        options: ["off", info, debug]
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - ".github/workflows/e2e.yaml"
+      - "build/kubedownscaler/**"
+      - "cmd/**"
+      - "deployments/chart/**"
+      - "internal/**"
+      - "test/e2e/**"
+      - "go.mod"
+      - "go.sum"
+  push:
+    branches:
+      - main
+      - "feat/**"
+    paths:
+      - ".github/workflows/e2e.yaml"
+      - "build/kubedownscaler/**"
+      - "cmd/**"
+      - "deployments/chart/**"
+      - "internal/**"
+      - "test/e2e/**"
+      - "go.mod"
+      - "go.sum"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      # The suite only runs against a context named docker-desktop or kind-*.
+      KIND_CLUSTER: gkd-e2e
+      E2E_LOG_FILE: ${{ github.workspace }}/test/e2e/e2e.log
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go environment
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: "go.mod"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v5
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1.15.1
+        with:
+          cluster_name: ${{ env.KIND_CLUSTER }}
+          wait: 120s
+
+      - name: Show cluster
+        run: |
+          kubectl config current-context
+          kubectl get nodes -o wide
+          kind version
+          helm version
+
+      - name: Vet e2e tests
+        run: go vet -tags e2e ./test/e2e/...
+
+      - name: Run e2e tests
+        env:
+          DOWNSCALER_LOGS: ${{ inputs.downscaler_logs || 'info' }}
+        run: |
+          if [ "$DOWNSCALER_LOGS" != "off" ]; then export E2E_DOWNSCALER_LOGS="$DOWNSCALER_LOGS"; fi
+          go test -tags e2e -count=1 -v -timeout 60m ./test/e2e/...
+
+      - name: Add evidence report to job summary
+        if: always()
+        run: |
+          report=test/e2e/e2e-report.md
+          if [ -f "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No e2e evidence report was written (the run probably failed during setup); see the e2e-output artifact." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Collect cluster state
+        if: failure()
+        run: |
+          mkdir -p e2e-diagnostics
+          kubectl get all,pvc,events -A -o wide > e2e-diagnostics/resources.txt 2>&1 || true
+          kubectl -n downscaler-e2e get rabbitmqcluster,elasticsearch,redisreplication,redissentinel,cluster.postgresql.cnpg.io,mongodbcommunity -o yaml \
+            > e2e-diagnostics/operator-resources.yaml 2>&1 || true
+          kubectl describe nodes > e2e-diagnostics/nodes.txt 2>&1 || true
+          kind export logs e2e-diagnostics/kind --name "$KIND_CLUSTER" || true
+
+      - name: Upload e2e output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-output
+          path: |
+            test/e2e/e2e.log
+            test/e2e/e2e-report.md
+            e2e-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14
