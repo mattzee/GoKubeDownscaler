@@ -40,11 +40,11 @@ You can find information on how to adjust the chart to your needs on our [helm d
 
 ### Common Parameters
 
-| Name               | Description                                      | Value |
-| ------------------ | ------------------------------------------------ | ----- |
-| `nameOverride`     | Override the chart name used in resource names   | `""`  |
-| `fullnameOverride` | Override the full resource name                  | `""`  |
-| `commonLabels`     | Labels added to every resource the chart creates | `{}`  |
+| Name               | Description                                                                                                                                                                    | Value |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
+| `nameOverride`     | Override the chart name used in resource names                                                                                                                                 | `""`  |
+| `fullnameOverride` | Override the full resource name                                                                                                                                                | `""`  |
+| `commonLabels`     | Labels added to every resource the chart creates. Keys the chart sets itself (helm.sh/chart, application, app.kubernetes.io/version, app.kubernetes.io/managed-by) are ignored | `{}`  |
 
 ### Downscaler Controller
 
@@ -72,6 +72,15 @@ You can find information on how to adjust the chart to your needs on our [helm d
 | `logging.json`                                | Write logs as JSON, one object per line, for Loki and other log pipelines                                             | `true`                               |
 | `logging.debug`                               | Log at debug level                                                                                                    | `false`                              |
 | `extraEnv`                                    | Extra environment variables for the controller container                                                              | `[]`                                 |
+
+### DownscalePolicy and Workload Scope
+
+| Name                                       | Description                                                                                          | Value   |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------- |
+| `downscalePolicy.enabled`                  | Use DownscalePolicy resources as a scope between the workload and the namespace scope                | `false` |
+| `downscalePolicy.aggregateToDefaultRoles`  | Aggregate permissions to manage DownscalePolicies into the default admin, edit and view ClusterRoles | `false` |
+| `workloadScope.disabledNamespaces`         | Regexes matched against the namespace name, e.g. `["^team-.*$"]`. Not anchored by default            | `[]`    |
+| `workloadScope.disabledNamespacesSelector` | Label selector matched against the namespace labels, e.g. `downscaler/workload-scope!=enabled`       | `""`    |
 
 ### Service Account and RBAC
 
