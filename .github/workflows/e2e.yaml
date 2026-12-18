@@ -19,6 +19,7 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/e2e.yaml"
+      - ".github/kind/e2e-cluster.yaml"
       - "build/kubedownscaler/**"
       - "cmd/**"
       - "deployments/chart/**"
@@ -32,6 +33,7 @@ on:
       - "feat/**"
     paths:
       - ".github/workflows/e2e.yaml"
+      - ".github/kind/e2e-cluster.yaml"
       - "build/kubedownscaler/**"
       - "cmd/**"
       - "deployments/chart/**"
@@ -70,12 +72,14 @@ jobs:
         uses: helm/kind-action@v1.15.1
         with:
           cluster_name: ${{ env.KIND_CLUSTER }}
+          config: .github/kind/e2e-cluster.yaml
           wait: 120s
 
       - name: Show cluster
         run: |
           kubectl config current-context
           kubectl get nodes -o wide
+          kubectl get nodes -o custom-columns=NODE:.metadata.name,CPU:.status.allocatable.cpu,MEMORY:.status.allocatable.memory
           kind version
           helm version
 
