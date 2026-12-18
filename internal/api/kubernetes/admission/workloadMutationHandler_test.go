@@ -185,7 +185,7 @@ func buildScaledObjectFromBytes(t *testing.T, namespace string) scalable.Workloa
 		}
 	}`)
 
-	soWorkload, err := scalable.ParseWorkloadFromRawObject("scaledobject", rawSo)
+	soWorkload, err := scalable.ParseWorkloadFromRawObject("keda.sh", "ScaledObject", "scaledobject", rawSo)
 	if err != nil {
 		t.Fatalf("failed to parse scaledobject from bytes: %v", err)
 	}
@@ -435,7 +435,7 @@ func TestEvaluateMutation(t *testing.T) {
 
 			req := currentTest.request(t)
 			input, _ := parseAdmissionReviewFromRequest(req)
-			workload, _ := scalable.ParseWorkloadFromRawObject("deployment", input.Request.Object.Raw)
+			workload := mustParseDeployment(t, input)
 
 			resp, err := handler.evaluateWorkloadMutation(context.Background(), workload, input, false, slog.Default())
 			require.NoError(t, err)
@@ -518,7 +518,7 @@ func TestEvaluateMutation_DisableWorkloadScope(t *testing.T) {
 			input, err := parseAdmissionReviewFromRequest(newDeploymentRequestWithExcludeAnnotationTrue(t, "team-a"))
 			require.NoError(t, err)
 
-			workload, err := scalable.ParseWorkloadFromRawObject("deployment", input.Request.Object.Raw)
+			workload, err := scalable.ParseWorkloadFromRawObject("apps", "Deployment", "deployment", input.Request.Object.Raw)
 			require.NoError(t, err)
 
 			resp, err := handler.evaluateWorkloadMutation(t.Context(), workload, input, false, slog.Default())
@@ -586,7 +586,7 @@ func TestEvaluateMutationExcludeNamespaceSelector(t *testing.T) {
 func mustParseDeployment(t *testing.T, input *admissionv1.AdmissionReview) scalable.Workload {
 	t.Helper()
 
-	workload, err := scalable.ParseWorkloadFromRawObject("deployment", input.Request.Object.Raw)
+	workload, err := scalable.ParseWorkloadFromRawObject("apps", "Deployment", "deployment", input.Request.Object.Raw)
 	require.NoError(t, err)
 
 	return workload

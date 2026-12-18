@@ -56,4 +56,5 @@ repos:
         name: Run ESLint
         entry: npx eslint --fix --config=website/eslint.config.mjs "website/**/*.{js,jsx,ts,tsx,cts,cjs,mdx}"
         language: system
+        pass_filenames: false # the entry lints the whole website once; parallel npx runs race on the npx cache
         files: website/.*\.(js|jsx|ts|tsx|cts|cjs|mdx)$

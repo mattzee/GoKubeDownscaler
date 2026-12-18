@@ -379,8 +379,10 @@ func TestScopes_DownscalePolicyPrecedence(t *testing.T) {
 	assert.Equal(t, AbsoluteReplicas(4), replicas)
 }
 
-// inactiveWindow is an absolute timespan in the past, so it is never active.
-const inactiveWindow = "2000-01-01T00:00:00Z - 2000-01-02T00:00:00Z"
+// inactiveWindow is an absolute timespan in the future, so it is not active now.
+// It is not in the past: a scope whose force timespans have all expired stops forcing
+// and lets the lower scopes decide, which is not what these tests are about.
+const inactiveWindow = "2999-01-01T00:00:00Z - 2999-01-02T00:00:00Z"
 
 // newPolicyAndNamespaceScopes parses the DownscalePolicy and namespace scopes and returns them in their evaluation order.
 func newPolicyAndNamespaceScopes(
