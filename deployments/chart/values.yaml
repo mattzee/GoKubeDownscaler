@@ -4,7 +4,7 @@
 nameOverride: ""
 ## @param fullnameOverride Override the full resource name
 fullnameOverride: ""
-## @param commonLabels Labels added to every resource the chart creates
+## @param commonLabels Labels added to every resource the chart creates. Keys the chart sets itself (helm.sh/chart, application, app.kubernetes.io/version, app.kubernetes.io/managed-by) are ignored
 commonLabels: {}
 
 ## @section Downscaler Controller
@@ -148,6 +148,26 @@ logging:
 
 ## @param extraEnv Extra environment variables for the controller container
 extraEnv: []
+
+## @section DownscalePolicy and Workload Scope
+
+## DownscalePolicy is a namespaced custom resource that lets teams set scaling values for the
+## workloads in their namespace without permissions on the Namespace object. The CRD is
+## installed from the chart's crds/ directory.
+## @param downscalePolicy.enabled Use DownscalePolicy resources as a scope between the workload and the namespace scope
+## @param downscalePolicy.aggregateToDefaultRoles Aggregate permissions to manage DownscalePolicies into the default admin, edit and view ClusterRoles
+downscalePolicy:
+  enabled: false
+  aggregateToDefaultRoles: false
+
+## Turns off the workload scope (downscaler/* annotations on workloads) in matching namespaces,
+## so teams can't override what cluster admins set. A namespace matches if its name matches
+## any disabledNamespaces regex OR its labels match disabledNamespacesSelector.
+## @param workloadScope.disabledNamespaces Regexes matched against the namespace name, e.g. `["^team-.*$"]`. Not anchored by default
+## @param workloadScope.disabledNamespacesSelector Label selector matched against the namespace labels, e.g. `downscaler/workload-scope!=enabled`
+workloadScope:
+  disabledNamespaces: []
+  disabledNamespacesSelector: ""
 
 ## @section Service Account and RBAC
 

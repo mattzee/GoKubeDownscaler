@@ -85,6 +85,9 @@ spec:
             {{- if .Values.constrainedNamespaces }}
             - --namespace={{ join "," .Values.constrainedNamespaces }}
             {{- end }}
+            {{- if .Values.downscalePolicy.enabled }}
+            - --downscale-policy
+            {{- end }}
             {{- with .Values.extraArguments }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

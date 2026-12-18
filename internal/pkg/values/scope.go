@@ -40,22 +40,24 @@ type ScopeID int
 const ScopeNone ScopeID = -1
 
 const (
-	ScopeWorkload    ScopeID = iota // identifies the scope present in the workload
-	ScopeNamespace                  // identifies the scope present in the namespace
-	ScopeCli                        // identifies the scope defined in the CLI
-	ScopeEnvironment                // identifies the scope defined in the environment variables
-	ScopeDefault                    // identifier for the scope which holds all default values
+	ScopeWorkload        ScopeID = iota // identifies the scope present in the workload
+	ScopeDownscalePolicy                // identifies the scope defined by a matching DownscalePolicy resource
+	ScopeNamespace                      // identifies the scope present in the namespace
+	ScopeCli                            // identifies the scope defined in the CLI
+	ScopeEnvironment                    // identifies the scope defined in the environment variables
+	ScopeDefault                        // identifier for the scope which holds all default values
 )
 
 // String gets the string representation of the ScopeID.
 func (s ScopeID) String() string {
 	return map[ScopeID]string{
-		ScopeNone:        "ScopeNone",
-		ScopeWorkload:    "ScopeWorkload",
-		ScopeNamespace:   "ScopeNamespace",
-		ScopeCli:         "ScopeCli",
-		ScopeEnvironment: "ScopeEnvironment",
-		ScopeDefault:     "ScopeDefault",
+		ScopeNone:            "ScopeNone",
+		ScopeWorkload:        "ScopeWorkload",
+		ScopeDownscalePolicy: "ScopeDownscalePolicy",
+		ScopeNamespace:       "ScopeNamespace",
+		ScopeCli:             "ScopeCli",
+		ScopeEnvironment:     "ScopeEnvironment",
+		ScopeDefault:         "ScopeDefault",
 	}[s]
 }
 
@@ -234,7 +236,7 @@ func (s *Scope) forceTimeSpansExpired(now time.Time) bool {
 	return s.ForceDowntime.allExpired(now) && s.ForceUptime.allExpired(now)
 }
 
-type Scopes [5]*Scope
+type Scopes [6]*Scope
 
 // ScopeEvaluation describes whether a scope-based condition matched and the scope that caused it.
 type ScopeEvaluation struct {
@@ -491,4 +493,12 @@ func (s Scopes) String() string {
 	builder.WriteString("]")
 
 	return builder.String()
+}
+
+// NamespaceScope holds the scope parsed from a namespace's annotations and the namespace's labels.
+type NamespaceScope struct {
+	// Scope is the scope parsed from the namespace annotations.
+	Scope *Scope
+	// Labels are the labels of the namespace.
+	Labels map[string]string
 }

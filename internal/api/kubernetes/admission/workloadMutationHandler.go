@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/caas-team/gokubedownscaler/internal/api/kubernetes"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/metrics"
+	"github.com/caas-team/gokubedownscaler/internal/pkg/policy"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/scalable"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/util"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/values"
@@ -19,18 +21,20 @@ import (
 
 // WorkloadMutationHandler is a struct that implements the admissionHandler interface.
 type WorkloadMutationHandler struct {
-	client              kubernetes.Client
-	scopeCli            *values.Scope
-	scopeEnv            *values.Scope
-	scopeDefault        *values.Scope
-	includeNamespaces   *[]string
-	dryRun              bool
-	includeLabels       *util.RegexList
-	excludeNamespaces   *util.RegexList
-	excludeWorkloads    *util.RegexList
-	includeResourcesSet map[string]struct{}
-	metricsEnabled      bool
-	admissionMetrics    *metrics.AdmissionMetrics
+	client               kubernetes.Client
+	scopeCli             *values.Scope
+	scopeEnv             *values.Scope
+	scopeDefault         *values.Scope
+	includeNamespaces    *[]string
+	dryRun               bool
+	includeLabels        *util.RegexList
+	excludeNamespaces    *util.ExcludeNamespaceFilter
+	excludeWorkloads     *util.ExcludeWorkloadFilter
+	includeResourcesSet  map[string]struct{}
+	metricsEnabled       bool
+	admissionMetrics     *metrics.AdmissionMetrics
+	downscalePolicy      bool
+	disableWorkloadScope *util.WorkloadScopeFilter
 }
 
 func workloadLogger(workload scalable.Workload) *slog.Logger {
@@ -47,25 +51,152 @@ func NewWorkloadMutationHandler(
 	scopeCli, scopeEnv, scopeDefault *values.Scope,
 	dryRun bool,
 	includeNamespaces *[]string,
-	includeLabels, excludeNamespaces, excludeWorkloads *util.RegexList,
+	includeLabels *util.RegexList,
+	excludeNamespaces *util.ExcludeNamespaceFilter,
+	excludeWorkloads *util.ExcludeWorkloadFilter,
 	includeResources map[string]struct{},
 	metricsEnabled bool,
 	admissionMetrics *metrics.AdmissionMetrics,
+	downscalePolicy bool,
+	disableWorkloadScope *util.WorkloadScopeFilter,
 ) *WorkloadMutationHandler {
 	return &WorkloadMutationHandler{
-		client:              client,
-		scopeCli:            scopeCli,
-		scopeEnv:            scopeEnv,
-		scopeDefault:        scopeDefault,
-		dryRun:              dryRun,
-		includeNamespaces:   includeNamespaces,
-		includeLabels:       includeLabels,
-		excludeNamespaces:   excludeNamespaces,
-		excludeWorkloads:    excludeWorkloads,
-		includeResourcesSet: includeResources,
-		metricsEnabled:      metricsEnabled,
-		admissionMetrics:    admissionMetrics,
+		client:               client,
+		scopeCli:             scopeCli,
+		scopeEnv:             scopeEnv,
+		scopeDefault:         scopeDefault,
+		dryRun:               dryRun,
+		includeNamespaces:    includeNamespaces,
+		includeLabels:        includeLabels,
+		excludeNamespaces:    excludeNamespaces,
+		excludeWorkloads:     excludeWorkloads,
+		includeResourcesSet:  includeResources,
+		metricsEnabled:       metricsEnabled,
+		admissionMetrics:     admissionMetrics,
+		downscalePolicy:      downscalePolicy,
+		disableWorkloadScope: disableWorkloadScope,
 	}
+}
+
+// failureReview builds the review returned when the mutation cannot be evaluated because of an error.
+func (v *WorkloadMutationHandler) failureReview(
+	review *admissionv1.AdmissionReview,
+	workload scalable.Workload,
+	metricsEnabled bool,
+	failureMessage string,
+	err error,
+	logger *slog.Logger,
+) *admissionv1.AdmissionReview {
+	logger.Debug(failureMessage, "error", err, "dryRun", v.dryRun)
+
+	v.admissionMetrics.UpdateValidateWorkloadAdmissionRequestsTotal(metricsEnabled, false, true, workload.GetNamespace())
+
+	return newReviewResponse(review.Request.UID, true, http.StatusAccepted, failureMessage, true, v.dryRun)
+}
+
+// skipReview builds the review returned when the workload is excluded from mutation.
+func (v *WorkloadMutationHandler) skipReview(
+	review *admissionv1.AdmissionReview,
+	workload scalable.Workload,
+	metricsEnabled bool,
+	message string,
+) *admissionv1.AdmissionReview {
+	v.admissionMetrics.UpdateValidateWorkloadAdmissionRequestsTotal(metricsEnabled, false, false, workload.GetNamespace())
+
+	return newReviewResponse(review.Request.UID, true, http.StatusAccepted, message, false, v.dryRun)
+}
+
+// namespaceScopeOf returns the cached namespace scope, fetching and caching it when missing.
+func (v *WorkloadMutationHandler) namespaceScopeOf(
+	ctx context.Context,
+	namespace string,
+	namespaceScopes map[string]*values.NamespaceScope,
+) (*values.NamespaceScope, error) {
+	if namespaceScope := namespaceScopes[namespace]; namespaceScope != nil {
+		return namespaceScope, nil
+	}
+
+	namespaceScope, err := v.client.GetNamespaceScope(namespace, ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get namespace scope: %w", err)
+	}
+
+	namespaceScopes[namespace] = namespaceScope
+
+	return namespaceScope, nil
+}
+
+// prefetchNamespaceScopes fetches the namespace scope only when the namespace label selector needs it.
+func (v *WorkloadMutationHandler) prefetchNamespaceScopes(
+	ctx context.Context,
+	workload scalable.Workload,
+) (map[string]*values.NamespaceScope, error) {
+	namespaceScopes := map[string]*values.NamespaceScope{}
+
+	if v.excludeNamespaces.NamespaceSelector.String() == "" {
+		return namespaceScopes, nil
+	}
+
+	if _, err := v.namespaceScopeOf(ctx, workload.GetNamespace(), namespaceScopes); err != nil {
+		return nil, err
+	}
+
+	return namespaceScopes, nil
+}
+
+// getWorkloadScope parses the workload scope from the workload annotations.
+// An empty scope is returned if the workload scope is disabled for the workload's namespace.
+func (v *WorkloadMutationHandler) getWorkloadScope(
+	workload scalable.Workload,
+	namespaceLabels map[string]string,
+	eventLogger util.ResourceLogger,
+	ctx context.Context,
+	logger *slog.Logger,
+) (*values.Scope, error) {
+	scopeWorkload := values.NewScope()
+
+	if v.disableWorkloadScope.IsDisabled(workload.GetNamespace(), namespaceLabels) {
+		logger.Debug(
+			"workload scope is disabled for the namespace, ignoring workload annotations",
+			"workload annotations", workload.GetAnnotations(),
+		)
+
+		return scopeWorkload, nil
+	}
+
+	logger.Debug("parsing workload scope from annotations", "workload annotations", workload.GetAnnotations())
+
+	if err := scopeWorkload.GetScopeFromAnnotations(workload.GetAnnotations(), eventLogger, logger, ctx); err != nil {
+		return nil, fmt.Errorf("failed to parse workload scope from annotations: %w", err)
+	}
+
+	return scopeWorkload, nil
+}
+
+// getDownscalePolicyScope gets the scope of the DownscalePolicy applying to the workload.
+// An empty scope is returned if the feature is disabled or no policy applies.
+func (v *WorkloadMutationHandler) getDownscalePolicyScope(
+	workload scalable.Workload,
+	ctx context.Context,
+	logger *slog.Logger,
+) (*values.Scope, error) {
+	if !v.downscalePolicy {
+		return values.NewScope(), nil
+	}
+
+	policies, err := v.client.GetDownscalePolicies([]string{workload.GetNamespace()}, ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get downscale policies: %w", err)
+	}
+
+	winner, _ := policy.FindApplicable(policies, workload)
+	if winner == nil {
+		return values.NewScope(), nil
+	}
+
+	logger.Debug("applying downscale policy", "downscalePolicy", winner.Object.Name)
+
+	return winner.Scope, nil
 }
 
 // HandleWorkloadMutation handles the validation of a workload.
@@ -128,8 +259,6 @@ func (v *WorkloadMutationHandler) evaluateWorkloadMutation(
 	metricsEnabled bool,
 	logger *slog.Logger,
 ) (*admissionv1.AdmissionReview, error) {
-	eventLogger := kubernetes.NewEventLoggerForWorkload(v.client, workload)
-
 	logger.Info("evaluating mutation on workload")
 
 	// check if namespace is included
@@ -141,20 +270,15 @@ func (v *WorkloadMutationHandler) evaluateWorkloadMutation(
 			"dryRun", v.dryRun,
 		)
 
-		v.admissionMetrics.UpdateValidateWorkloadAdmissionRequestsTotal(metricsEnabled, false, false, workload.GetNamespace())
-
-		return newReviewResponse(
-			review.Request.UID, true,
-			http.StatusAccepted,
+		return v.skipReview(
+			review,
+			workload,
+			metricsEnabled,
 			"workload namespace is not in the list of included namespaces, excluding it from downscaling",
-			false,
-			v.dryRun,
 		), nil
 	}
 
 	// check if workload is externally managed
-	workloadArray := []scalable.Workload{workload}
-
 	slog.Debug("checking external scaling conditions")
 
 	externalScalingReview, err := v.evaluateWorkloadExternalScalingCondition(ctx, workload, *review, logger)
@@ -167,86 +291,81 @@ func (v *WorkloadMutationHandler) evaluateWorkloadMutation(
 
 	slog.Debug("checking labels, excluded namespaces and excluded workloads")
 
-	workloads := scalable.FilterExcluded(workloadArray, *v.includeLabels, *v.excludeNamespaces, *v.excludeWorkloads, nil, logger)
+	namespaceScopes, err := v.prefetchNamespaceScopes(ctx, workload)
+	if err != nil {
+		return v.failureReview(review, workload, metricsEnabled, "failed to get namespace scope from annotations", err, logger), err
+	}
+
+	workloads := scalable.FilterExcluded(
+		[]scalable.Workload{workload},
+		*v.includeLabels,
+		*v.excludeNamespaces,
+		*v.excludeWorkloads,
+		nil,
+		namespaceScopes,
+		logger,
+	)
 
 	if len(workloads) == 0 {
 		logger.Info("workload is excluded from downscaling", "dryRun", v.dryRun)
 
-		v.admissionMetrics.UpdateValidateWorkloadAdmissionRequestsTotal(metricsEnabled, false, false, workload.GetNamespace())
-
-		return newReviewResponse(
-			review.Request.UID,
-			true,
-			http.StatusAccepted,
+		return v.skipReview(
+			review,
+			workload,
+			metricsEnabled,
 			"workload is excluded from downscaling, doesn't need mutation",
-			false,
-			v.dryRun,
 		), nil
 	}
 
-	workload = workloads[0]
-
 	slog.Debug("scanning over workloads matching filters", "amount", len(workloads))
 
-	logger.Debug("parsing workload scope from annotations", "workload annotations", workload.GetAnnotations())
+	return v.evaluateWorkloadScopes(ctx, workloads[0], review, namespaceScopes, metricsEnabled, logger)
+}
 
-	scopeWorkload := values.NewScope()
-	if err = scopeWorkload.GetScopeFromAnnotations(workload.GetAnnotations(), eventLogger, logger, ctx); err != nil {
-		logger.Debug("failed to parse workload scope from annotations", "error", err, "dryRun", v.dryRun)
+// evaluateWorkloadScopes resolves the scopes of the workload and decides whether it should be scaled.
+func (v *WorkloadMutationHandler) evaluateWorkloadScopes(
+	ctx context.Context,
+	workload scalable.Workload,
+	review *admissionv1.AdmissionReview,
+	namespaceScopes map[string]*values.NamespaceScope,
+	metricsEnabled bool,
+	logger *slog.Logger,
+) (*admissionv1.AdmissionReview, error) {
+	eventLogger := kubernetes.NewEventLoggerForWorkload(v.client, workload)
 
-		v.admissionMetrics.UpdateValidateWorkloadAdmissionRequestsTotal(metricsEnabled, false, true, workload.GetNamespace())
-
-		return newReviewResponse(
-			review.Request.UID,
-			true,
-			http.StatusAccepted,
-			"failed to parse workload scope from annotations",
-			true,
-			v.dryRun,
-		), err
-	}
-
-	logger.Debug("parsing namespace scope from workload")
-
-	scopeNamespace, err := v.client.GetNamespaceScope(workload.GetNamespace(), ctx)
+	namespaceScope, err := v.namespaceScopeOf(ctx, workload.GetNamespace(), namespaceScopes)
 	if err != nil {
-		logger.Debug("failed to parse namespace scope from annotations", "error", err, "dryRun", v.dryRun)
-
-		v.admissionMetrics.UpdateValidateWorkloadAdmissionRequestsTotal(metricsEnabled, false, true, workload.GetNamespace())
-
-		return newReviewResponse(
-			review.Request.UID,
-			true,
-			http.StatusAccepted,
-			"failed to get namespace scope from annotations",
-			true,
-			v.dryRun,
-		), err
+		return v.failureReview(review, workload, metricsEnabled, "failed to get namespace scope from annotations", err, logger), err
 	}
 
-	scopes := values.Scopes{scopeWorkload, scopeNamespace, v.scopeCli, v.scopeEnv, v.scopeDefault}
+	scopePolicy, err := v.getDownscalePolicyScope(workload, ctx, logger)
+	if err != nil {
+		return v.failureReview(review, workload, metricsEnabled, "failed to get downscale policy scope", err, logger), err
+	}
+
+	scopeWorkload, err := v.getWorkloadScope(workload, namespaceScope.Labels, eventLogger, ctx, logger)
+	if err != nil {
+		return v.failureReview(review, workload, metricsEnabled, "failed to parse workload scope from annotations", err, logger), err
+	}
+
+	scopes := values.Scopes{scopeWorkload, scopePolicy, namespaceScope.Scope, v.scopeCli, v.scopeEnv, v.scopeDefault}
 
 	logger.Debug("finished parsing all scopes", "scopes", scopes)
 
-	scopeIsExcluded := scopes.GetExcluded(scopes)
-	if scopeIsExcluded {
+	if scopes.GetExcluded(scopes) {
 		logger.Info("workload is excluded from mutation", "dryRun", v.dryRun)
 
-		v.admissionMetrics.UpdateValidateWorkloadAdmissionRequestsTotal(metricsEnabled, false, false, workload.GetNamespace())
-
-		return newReviewResponse(
-			review.Request.UID,
-			true,
-			http.StatusAccepted,
+		return v.skipReview(
+			review,
+			workload,
+			metricsEnabled,
 			"workload is excluded from downscaling, doesn't need mutation",
-			false,
-			v.dryRun,
 		), nil
 	}
 
 	decision := scopes.GetCurrentScaling()
 
-	response, err := evaluateWorkloadScalingConditions(
+	return evaluateWorkloadScalingConditions(
 		decision.Scaling,
 		workload,
 		scopes,
@@ -255,11 +374,6 @@ func (v *WorkloadMutationHandler) evaluateWorkloadMutation(
 		metricsEnabled,
 		v.admissionMetrics,
 	)
-	if err != nil {
-		return response, err
-	}
-
-	return response, nil
 }
 
 // evaluateWorkloadScalingConditions scales the given workload according to the given wanted scaling state.

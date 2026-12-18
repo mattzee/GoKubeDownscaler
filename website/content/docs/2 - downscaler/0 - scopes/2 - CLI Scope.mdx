@@ -90,7 +90,9 @@ while arguments flagged with a hashtag (#) can only be set inside the Webhook.
 - [--namespace](ref:docs-runtime-configuration#namespace)
 - [--include-resources](ref:docs-runtime-configuration#include-resources)
 - [--exclude-namespaces](ref:docs-runtime-configuration#exclude-namespaces)
+- [--exclude-namespaces-selector](ref:docs-runtime-configuration#exclude-namespaces-selector)
 - [--exclude-deployments](ref:docs-runtime-configuration#exclude-deployments)
+- [--exclude-deployments-selector](ref:docs-runtime-configuration#exclude-deployments-selector)
 - [--matching-labels](ref:docs-runtime-configuration#matching-labels)
 - [--deployment-time-annotation](ref:docs-runtime-configuration#time-annotation)
 - [--metrics](ref:docs-runtime-configuration#metrics)
@@ -98,10 +100,13 @@ while arguments flagged with a hashtag (#) can only be set inside the Webhook.
 - [--burst](ref:docs-runtime-configuration#burst)
 - [--timeout](ref:docs-runtime-configuration#timeout)
 - [--json-logs](ref:docs-runtime-configuration#json-logs)
+- [--downscale-policy](ref:docs-runtime-configuration#downscale-policy)
+- [--disable-workload-scope-for-namespaces](ref:docs-runtime-configuration#disable-workload-scope-for-namespaces)
+- [--disable-workload-scope-for-namespaces-selector](ref:docs-runtime-configuration#disable-workload-scope-for-namespaces-selector)
 - [--leader-election](ref:docs-runtime-configuration#leader-election) (\*)
 - [--max-retries-on-conflict](ref:docs-runtime-configuration#max-retries-on-conflict) (\*)
 - [--internal-cert-rotation](ref:docs-runtime-configuration#internal-cert-rotation) (#)
-- [--webhook-service-name](ref:docs-runtime-configuration#webhook-service-name) (#)
+- [--service-name](ref:docs-runtime-configuration#webhook-service-name) (#)
 - [--cluster-domain](ref:docs-runtime-configuration#cluster-domain) (#)
 - [--tls-secret-name](ref:docs-runtime-configuration#tls-secret-name) (#)
 - [-k](ref:docs-runtime-configuration#kubeconfig) (kubeconfig)
@@ -133,16 +138,20 @@ Here is a list containing all the fields that configure their respective cli arg
 
 - [`includedResources`](ref:docs-helm-included-resources) directly sets `--include-resources`
 - [`constrainedNamespaces`](ref:docs-helm-constrained-namespaces) directly sets `--namespace`
+- [`downscalePolicy.enabled`](ref:docs-helm-downscale-policy) directly sets `--downscale-policy`
 
 All other arguments can be used via the `arguments` field.
+Downscaler-only flags like `--interval` go in `extraArguments`, because `arguments` is also passed to the webhook.
 
 ```yaml title="values.yaml"
 # ...
 
 arguments:
-  - --interval 2m
-  - --downscale-period "Sat-Sun 00:00-24:00 Europe/Paris"
+  - --downscale-period=Sat-Sun 00:00-24:00 Europe/Paris
   - --include-resources=deployments,jobs,scaledobjects,cronjobs
+
+extraArguments:
+  - --interval=2m
 # ...
 ```
 

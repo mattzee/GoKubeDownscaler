@@ -10,7 +10,9 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/caas-team/gokubedownscaler/api/v1alpha1"
 	client "github.com/caas-team/gokubedownscaler/internal/api/kubernetes"
+	"github.com/caas-team/gokubedownscaler/internal/pkg/policy"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/scalable"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/util"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/values"
@@ -30,10 +32,42 @@ type MockClient struct {
 func (m *MockClient) GetNamespaceScope(
 	namespace string,
 	ctx context.Context,
-) (*values.Scope, error) {
+) (*values.NamespaceScope, error) {
 	args := m.Called(namespace, ctx)
-	return args.Get(0).(*values.Scope), args.Error(1)
+	return args.Get(0).(*values.NamespaceScope), args.Error(1)
 }
+
+// namespaceScope wraps a scope into a namespace scope without labels.
+func namespaceScope(scope *values.Scope) *values.NamespaceScope {
+	return &values.NamespaceScope{Scope: scope}
+}
+
+func (m *MockClient) GetDownscalePolicies(namespaces []string, ctx context.Context) ([]*policy.Policy, error) {
+	args := m.Called(namespaces, ctx)
+	return args.Get(0).([]*policy.Policy), args.Error(1)
+}
+
+// newDownscalePolicy returns a parsed DownscalePolicy that applies to the whole namespace.
+func newDownscalePolicy(t *testing.T, namespace string, policyValues *v1alpha1.DownscalePolicyValues) *policy.Policy {
+	t.Helper()
+
+	object := &v1alpha1.DownscalePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "policy", Namespace: namespace},
+		Spec:       v1alpha1.DownscalePolicySpec{DownscalePolicyValues: *policyValues},
+	}
+
+	scope := values.NewScope()
+	err := scope.GetScopeFromAnnotations(values.PolicyValuesToAnnotations(policyValues), noopResourceLogger{}, nil, t.Context())
+	require.NoError(t, err)
+
+	return policy.New(object, scope, nil)
+}
+
+type noopResourceLogger struct{}
+
+func (noopResourceLogger) ErrorInvalidAnnotation(string, string, context.Context) {}
+
+func (noopResourceLogger) ErrorIncompatibleFields(string, context.Context) {}
 
 func (m *MockClient) GetScaledObjects(namespace string, ctx context.Context) ([]scalable.Workload, error) {
 	args := m.Called(namespace, ctx)
@@ -163,9 +197,9 @@ func newHandlerWithMocks(mockClient *MockClient) *WorkloadMutationHandler {
 	return NewWorkloadMutationHandler(
 		mockClient,
 		values.NewScope(), values.NewScope(), values.GetDefaultScope(),
-		false, nil, &util.RegexList{regexp.MustCompile(".*")}, &util.RegexList{}, &util.RegexList{},
+		false, nil, &util.RegexList{regexp.MustCompile(".*")}, &util.ExcludeNamespaceFilter{}, &util.ExcludeWorkloadFilter{},
 		map[string]struct{}{"deployments": {}, "scaledobjects": {}}, false,
-		nil,
+		nil, false, nil,
 	)
 }
 
@@ -191,7 +225,7 @@ func TestEvaluateMutation(t *testing.T) {
 				_ = scope.ForceUptime.Set("always")
 
 				mockClient.On("GetScaledObjects", "default", mock.Anything).Return([]scalable.Workload{}, nil)
-				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(scope, nil)
+				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(namespaceScope(scope), nil)
 			},
 			setupHandler: func(h *WorkloadMutationHandler) { h.includeNamespaces = &[]string{"default"}; h.dryRun = true },
 			request: func(t *testing.T) *http.Request {
@@ -211,7 +245,7 @@ func TestEvaluateMutation(t *testing.T) {
 				_ = scope.ForceDowntime.Set("always")
 
 				mockClient.On("GetScaledObjects", "default", mock.Anything).Return([]scalable.Workload{}, nil)
-				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(scope, nil)
+				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(namespaceScope(scope), nil)
 			},
 			setupHandler: func(h *WorkloadMutationHandler) { h.includeNamespaces = &[]string{"default"}; h.dryRun = true },
 			request: func(t *testing.T) *http.Request {
@@ -222,13 +256,58 @@ func TestEvaluateMutation(t *testing.T) {
 			expectedCode:    http.StatusAccepted,
 		},
 		{
+			name: "Workload mutated because of downscale policy",
+			setupMocks: func(t *testing.T, mockClient *MockClient) {
+				t.Helper()
+
+				downscalePolicy := newDownscalePolicy(t, "default", &v1alpha1.DownscalePolicyValues{ForceDowntime: "true"})
+
+				mockClient.On("GetScaledObjects", "default", mock.Anything).Return([]scalable.Workload{}, nil)
+				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(namespaceScope(values.NewScope()), nil)
+				mockClient.On("GetDownscalePolicies", []string{"default"}, mock.Anything).Return([]*policy.Policy{downscalePolicy}, nil)
+			},
+			setupHandler: func(h *WorkloadMutationHandler) {
+				h.includeNamespaces = &[]string{"default"}
+				h.dryRun = true
+				h.downscalePolicy = true
+			},
+			request: func(t *testing.T) *http.Request {
+				t.Helper()
+				return newDeploymentRequestWithLabels(t, "default")
+			},
+			expectedMessage: "would have patched",
+			expectedCode:    http.StatusAccepted,
+		},
+		{
+			name: "Workload excluded by downscale policy",
+			setupMocks: func(t *testing.T, mockClient *MockClient) {
+				t.Helper()
+
+				downscalePolicy := newDownscalePolicy(t, "default", &v1alpha1.DownscalePolicyValues{Exclude: "true"})
+
+				mockClient.On("GetScaledObjects", "default", mock.Anything).Return([]scalable.Workload{}, nil)
+				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(namespaceScope(values.NewScope()), nil)
+				mockClient.On("GetDownscalePolicies", []string{"default"}, mock.Anything).Return([]*policy.Policy{downscalePolicy}, nil)
+			},
+			setupHandler: func(h *WorkloadMutationHandler) {
+				h.includeNamespaces = &[]string{"default"}
+				h.downscalePolicy = true
+			},
+			request: func(t *testing.T) *http.Request {
+				t.Helper()
+				return newDeploymentRequestWithLabels(t, "default")
+			},
+			expectedMessage: "workload is excluded from downscaling",
+			expectedCode:    http.StatusAccepted,
+		},
+		{
 			name: "Workload excluded by annotation",
 			setupMocks: func(t *testing.T, mockClient *MockClient) {
 				t.Helper()
 				mockClient.On("GetScaledObjects", "default", mock.Anything).Return([]scalable.Workload{}, nil)
 
 				scope := values.GetDefaultScope()
-				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(scope, nil)
+				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(namespaceScope(scope), nil)
 			},
 			setupHandler: func(h *WorkloadMutationHandler) { h.includeNamespaces = &[]string{"default"} },
 			request: func(t *testing.T) *http.Request {
@@ -247,7 +326,7 @@ func TestEvaluateMutation(t *testing.T) {
 				_ = scope.Exclude.Set("true")
 
 				mockClient.On("GetScaledObjects", "default", mock.Anything).Return([]scalable.Workload{}, nil)
-				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(scope, nil)
+				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(namespaceScope(scope), nil)
 			},
 			setupHandler: func(h *WorkloadMutationHandler) { h.includeNamespaces = &[]string{"default"} },
 			request: func(t *testing.T) *http.Request {
@@ -265,7 +344,7 @@ func TestEvaluateMutation(t *testing.T) {
 			},
 			setupHandler: func(h *WorkloadMutationHandler) {
 				h.includeNamespaces = &[]string{"default"}
-				h.excludeWorkloads = &util.RegexList{regexp.MustCompile("test-deploy")}
+				h.excludeWorkloads = &util.ExcludeWorkloadFilter{Workloads: util.RegexList{regexp.MustCompile("test-deploy")}}
 			},
 			request: func(t *testing.T) *http.Request {
 				t.Helper()
@@ -307,7 +386,7 @@ func TestEvaluateMutation(t *testing.T) {
 				mockClient.On("GetScaledObjects", "default", mock.Anything).Return([]scalable.Workload{}, nil)
 
 				scope := values.GetDefaultScope()
-				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(scope, nil)
+				mockClient.On("GetNamespaceScope", "default", mock.Anything).Return(namespaceScope(scope), nil)
 			},
 			setupHandler: func(h *WorkloadMutationHandler) { h.includeNamespaces = &[]string{"default"} },
 			request: func(t *testing.T) *http.Request {
@@ -325,7 +404,7 @@ func TestEvaluateMutation(t *testing.T) {
 			},
 			setupHandler: func(h *WorkloadMutationHandler) {
 				h.includeNamespaces = &[]string{"default"}
-				excluded := util.RegexList{regexp.MustCompile("test-deploy")}
+				excluded := util.ExcludeWorkloadFilter{Workloads: util.RegexList{regexp.MustCompile("test-deploy")}}
 				h.excludeWorkloads = &excluded
 			},
 			request: func(t *testing.T) *http.Request {
@@ -364,4 +443,151 @@ func TestEvaluateMutation(t *testing.T) {
 			require.Contains(t, resp.Response.Result.Message, currentTest.expectedMessage)
 		})
 	}
+}
+
+func TestEvaluateMutation_DisableWorkloadScope(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		filter          func(t *testing.T) *util.WorkloadScopeFilter
+		namespaceLabels map[string]string
+		expectedMessage string
+	}{
+		{
+			name:            "workload annotation applies when the filter is unset",
+			filter:          func(*testing.T) *util.WorkloadScopeFilter { return nil },
+			namespaceLabels: map[string]string{},
+			expectedMessage: "workload is excluded from downscaling",
+		},
+		{
+			name: "workload annotation ignored when the namespace name matches",
+			filter: func(*testing.T) *util.WorkloadScopeFilter {
+				return &util.WorkloadScopeFilter{Namespaces: util.RegexList{regexp.MustCompile("^team-a$")}}
+			},
+			namespaceLabels: map[string]string{},
+			expectedMessage: "would have patched",
+		},
+		{
+			name: "workload annotation ignored when the namespace labels match",
+			filter: func(t *testing.T) *util.WorkloadScopeFilter {
+				t.Helper()
+
+				filter := &util.WorkloadScopeFilter{}
+				require.NoError(t, filter.NamespaceSelector.Set("downscaler/workload-scope!=enabled"))
+
+				return filter
+			},
+			namespaceLabels: map[string]string{"team": "a"},
+			expectedMessage: "would have patched",
+		},
+		{
+			name: "workload annotation applies when neither the name nor the labels match",
+			filter: func(t *testing.T) *util.WorkloadScopeFilter {
+				t.Helper()
+
+				filter := &util.WorkloadScopeFilter{Namespaces: util.RegexList{regexp.MustCompile("^other$")}}
+				require.NoError(t, filter.NamespaceSelector.Set("downscaler/workload-scope!=enabled"))
+
+				return filter
+			},
+			namespaceLabels: map[string]string{"downscaler/workload-scope": "enabled"},
+			expectedMessage: "workload is excluded from downscaling",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			scope := values.NewScope()
+			scope.DownscaleReplicas = values.AbsoluteReplicas(0)
+			require.NoError(t, scope.ForceDowntime.Set("always"))
+
+			mockClient := &MockClient{}
+			mockClient.On("GetScaledObjects", "team-a", mock.Anything).Return([]scalable.Workload{}, nil)
+			mockClient.On("GetNamespaceScope", "team-a", mock.Anything).Return(
+				&values.NamespaceScope{Scope: scope, Labels: testCase.namespaceLabels}, nil,
+			)
+
+			handler := newHandlerWithMocks(mockClient)
+			handler.includeNamespaces = &[]string{"team-a"}
+			handler.dryRun = true
+			handler.disableWorkloadScope = testCase.filter(t)
+
+			input, err := parseAdmissionReviewFromRequest(newDeploymentRequestWithExcludeAnnotationTrue(t, "team-a"))
+			require.NoError(t, err)
+
+			workload, err := scalable.ParseWorkloadFromRawObject("apps", "Deployment", "deployment", input.Request.Object.Raw)
+			require.NoError(t, err)
+
+			resp, err := handler.evaluateWorkloadMutation(t.Context(), workload, input, false, slog.Default())
+			require.NoError(t, err)
+			require.Equal(t, int32(http.StatusAccepted), resp.Response.Result.Code)
+			require.Contains(t, resp.Response.Result.Message, testCase.expectedMessage)
+		})
+	}
+}
+
+func TestEvaluateMutationExcludeNamespaceSelector(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		selector        string
+		namespaceLabels map[string]string
+		expectExcluded  bool
+	}{
+		{
+			name:            "namespace excluded when its labels match the selector",
+			selector:        "team=a",
+			namespaceLabels: map[string]string{"team": "a"},
+			expectExcluded:  true,
+		},
+		{
+			name:            "namespace not excluded when its labels do not match the selector",
+			selector:        "team=a",
+			namespaceLabels: map[string]string{"team": "b"},
+			expectExcluded:  false,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockClient := &MockClient{}
+			mockClient.On("GetScaledObjects", "team-a", mock.Anything).Return([]scalable.Workload{}, nil)
+			mockClient.On("GetNamespaceScope", "team-a", mock.Anything).Return(
+				&values.NamespaceScope{Scope: values.NewScope(), Labels: testCase.namespaceLabels}, nil,
+			)
+
+			handler := newHandlerWithMocks(mockClient)
+			handler.dryRun = true
+			require.NoError(t, handler.excludeNamespaces.NamespaceSelector.Set(testCase.selector))
+
+			input, err := parseAdmissionReviewFromRequest(newDeploymentRequestWithLabels(t, "team-a"))
+			require.NoError(t, err)
+
+			resp, err := handler.evaluateWorkloadMutation(t.Context(), mustParseDeployment(t, input), input, false, slog.Default())
+			require.NoError(t, err)
+
+			if testCase.expectExcluded {
+				require.Contains(t, resp.Response.Result.Message, "workload is excluded from downscaling, doesn't need mutation")
+			} else {
+				require.NotContains(t, resp.Response.Result.Message, "excluded from downscaling")
+			}
+
+			mockClient.AssertCalled(t, "GetNamespaceScope", "team-a", mock.Anything)
+		})
+	}
+}
+
+func mustParseDeployment(t *testing.T, input *admissionv1.AdmissionReview) scalable.Workload {
+	t.Helper()
+
+	workload, err := scalable.ParseWorkloadFromRawObject("apps", "Deployment", "deployment", input.Request.Object.Raw)
+	require.NoError(t, err)
+
+	return workload
 }

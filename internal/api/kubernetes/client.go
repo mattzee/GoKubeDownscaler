@@ -12,10 +12,11 @@ import (
 	"sync"
 	"time"
 
-	actionsv1alpha1 "github.com/actions/actions-runner-controller/apis/actions.github.com/v1alpha1"
 	argocd "github.com/argoproj/argo-cd/v3/pkg/client/clientset/versioned"
 	argo "github.com/argoproj/argo-rollouts/pkg/client/clientset/versioned"
+	"github.com/caas-team/gokubedownscaler/api/v1alpha1"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/metrics"
+	"github.com/caas-team/gokubedownscaler/internal/pkg/policy"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/scalable"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/values"
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -53,9 +54,9 @@ type Client interface {
 	// GetNamespacesAsSet gets all namespaces or a specific list of namespace
 	GetNamespacesAsSet() (map[string]struct{}, error)
 	// GetNamespacesScopes gets the namespaces scopes from the namespaces annotations
-	GetNamespacesScopes(workloads []scalable.Workload, ctx context.Context) (map[string]*values.Scope, []error)
-	// GetNamespaceScope gets the namespace scope from its annotations
-	GetNamespaceScope(namespace string, ctx context.Context) (*values.Scope, error)
+	GetNamespacesScopes(workloads []scalable.Workload, ctx context.Context) (map[string]*values.NamespaceScope, []error)
+	// GetNamespaceScope gets the namespace scope from its annotations, along with the namespace labels
+	GetNamespaceScope(namespace string, ctx context.Context) (*values.NamespaceScope, error)
 	// GetWorkloads gets all workloads of the specified resources for the specified namespaces
 	GetWorkloads(namespaces []string, resourceTypes []string, ctx context.Context) ([]scalable.Workload, error)
 	// RegetWorkload gets the workload again to ensure the latest state
@@ -77,6 +78,10 @@ type Client interface {
 	addEvent(eventType, reason, identifier, message string, object *corev1.ObjectReference, ctx context.Context) error
 	// GetChildrenWorkloads gets the children workloads of the specified workload
 	GetChildrenWorkloads(workload scalable.Workload, ctx context.Context) ([]scalable.Workload, error)
+	// GetDownscalePolicies gets and parses all DownscalePolicies in the specified namespaces
+	GetDownscalePolicies(namespaces []string, ctx context.Context) ([]*policy.Policy, error)
+	// UpdateDownscalePolicyStatus writes the status of a DownscalePolicy
+	UpdateDownscalePolicyStatus(update policy.StatusUpdate, ctx context.Context) error
 }
 
 // NewClient makes a new Client.
@@ -176,14 +181,8 @@ func NewClient(kubeconfig string, dryRun bool, qps float64, burst, timeout int) 
 func NewScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
 
-	// GitHub Actions Runner Controller CRDs
-	err := actionsv1alpha1.AddToScheme(scheme)
-	if err != nil {
-		return nil, fmt.Errorf("failed to add a scheme to generic client: %w", err)
-	}
-
 	// Zalando postgres-operator CRDs
-	err = acidv1.AddToScheme(scheme)
+	err := acidv1.AddToScheme(scheme)
 	if err != nil {
 		return nil, fmt.Errorf("failed to add acidv1 scheme to generic client: %w", err)
 	}
@@ -200,6 +199,12 @@ func NewScheme() (*runtime.Scheme, error) {
 		return nil, fmt.Errorf("failed to add kustomizev1 scheme to generic client: %w", err)
 	}
 
+	// kube-downscaler CRDs
+	err = v1alpha1.AddToScheme(scheme)
+	if err != nil {
+		return nil, fmt.Errorf("failed to add kube-downscaler scheme to generic client: %w", err)
+	}
+
 	return scheme, nil
 }
 
@@ -209,14 +214,24 @@ type client struct {
 	dryRun     bool
 }
 
-// getNamespaceAnnotations gets the annotations of the workload's namespace.
+// GetNamespaceAnnotations gets the annotations of the workload's namespace.
 func (c client) GetNamespaceAnnotations(namespace string, ctx context.Context) (map[string]string, error) {
+	ns, err := c.getNamespace(namespace, ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return ns.Annotations, nil
+}
+
+// getNamespace gets the namespace object.
+func (c client) getNamespace(namespace string, ctx context.Context) (*corev1.Namespace, error) {
 	ns, err := c.clientsets.Kubernetes.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get namespace: %w", err)
 	}
 
-	return ns.Annotations, nil
+	return ns, nil
 }
 
 // GetWorkloads gets all workloads of the specified resources for the specified namespaces.
@@ -463,7 +478,7 @@ func (c client) GetNamespacesAsSet() (map[string]struct{}, error) {
 }
 
 // GetNamespacesScopes gets the namespaces scopes from the namespaces annotations.
-func (c client) GetNamespacesScopes(workloads []scalable.Workload, ctx context.Context) (map[string]*values.Scope, []error) {
+func (c client) GetNamespacesScopes(workloads []scalable.Workload, ctx context.Context) (map[string]*values.NamespaceScope, []error) {
 	var waitGroup sync.WaitGroup
 
 	namespaceSet := make(map[string]struct{})
@@ -476,9 +491,9 @@ func (c client) GetNamespacesScopes(workloads []scalable.Workload, ctx context.C
 		}
 	}
 
-	namespaceScopes := make(map[string]*values.Scope, len(namespaceSet))
+	namespaceScopes := make(map[string]*values.NamespaceScope, len(namespaceSet))
 	errChan := make(chan error, len(namespaceSet))
-	resultChan := make(chan map[string]*values.Scope, len(namespaceSet))
+	resultChan := make(chan map[string]*values.NamespaceScope, len(namespaceSet))
 
 	for namespace := range namespaceSet {
 		waitGroup.Add(1)
@@ -494,7 +509,7 @@ func (c client) GetNamespacesScopes(workloads []scalable.Workload, ctx context.C
 				return
 			}
 
-			resultChan <- map[string]*values.Scope{namespace: namespaceScope}
+			resultChan <- map[string]*values.NamespaceScope{namespace: namespaceScope}
 
 			slog.Debug("correctly parsed annotations and created namespace scope", "namespace", namespace)
 		}(namespace, ctx)
@@ -521,17 +536,18 @@ func (c client) GetNamespacesScopes(workloads []scalable.Workload, ctx context.C
 	return namespaceScopes, errs
 }
 
-func (c client) GetNamespaceScope(namespace string, ctx context.Context) (*values.Scope, error) {
+func (c client) GetNamespaceScope(namespace string, ctx context.Context) (*values.NamespaceScope, error) {
 	nsLogger := NewEventLoggerForNamespace(c, namespace)
 
 	slog.Debug("fetching namespace annotations", "namespace", namespace)
 
-	annotations, err := c.GetNamespaceAnnotations(namespace, ctx)
+	namespaceObject, err := c.getNamespace(namespace, ctx)
 	if err != nil {
 		err = fmt.Errorf("failed to get namespace annotations for namespace %s: %w", namespace, err)
 		return nil, err
 	}
 
+	annotations := namespaceObject.Annotations
 	namespaceScope := values.NewScope()
 
 	slog.Debug("parsing namespace scope from annotations", "annotations", annotations, "namespace", namespace)
@@ -549,7 +565,7 @@ func (c client) GetNamespaceScope(namespace string, ctx context.Context) (*value
 
 	slog.Debug("correctly parsed namespace annotations", "namespace", namespace, "annotations", annotations)
 
-	return namespaceScope, nil
+	return &values.NamespaceScope{Scope: namespaceScope, Labels: namespaceObject.Labels}, nil
 }
 
 // GetScaledObjects gets all scaledobjects in the specified namespace.

@@ -488,6 +488,7 @@
 	"resources": { "$ref": "#/$defs/resources" },
 	"podAnnotations": { "$ref": "#/$defs/stringMap" },
 	"podLabels": { "$ref": "#/$defs/stringMap" },
+	"commonLabels": { "$ref": "#/$defs/stringMap" },
 	"extraEnv": {
 	  "type": "array",
 	  "items": { "$ref": "#/$defs/envVar" }
@@ -738,7 +739,6 @@
 	  },
 	  "required": ["enabled"]
 	},
-	"commonLabels": { "$ref": "#/$defs/stringMap" },
 	"revisionHistoryLimit": { "type": "integer", "minimum": 0 },
 	"updateStrategy": {
 	  "type": "object",
@@ -884,6 +884,27 @@
 		}
 	  },
 	  "required": ["enabled"]
+	},
+	"downscalePolicy": {
+	  "type": "object",
+	  "additionalProperties": false,
+	  "properties": {
+		"enabled": { "type": "boolean" },
+		"aggregateToDefaultRoles": { "type": "boolean" }
+	  },
+	  "required": ["enabled", "aggregateToDefaultRoles"]
+	},
+	"workloadScope": {
+	  "type": "object",
+	  "additionalProperties": false,
+	  "properties": {
+		"disabledNamespaces": {
+		  "type": "array",
+		  "items": { "type": "string" }
+		},
+		"disabledNamespacesSelector": { "type": "string" }
+	  },
+	  "required": ["disabledNamespaces", "disabledNamespacesSelector"]
 	}
   },
   "required": []

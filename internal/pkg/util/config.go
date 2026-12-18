@@ -3,7 +3,9 @@ package util
 import (
 	"flag"
 	"fmt"
+	"os"
 	"regexp"
+	"strings"
 )
 
 // CommonRuntimeConfiguration contains fields shared among different runtime configurations.
@@ -16,10 +18,10 @@ type CommonRuntimeConfiguration struct {
 	IncludeNamespaces []string
 	// IncludeResources sets the list of resources to restrict the downscaler to.
 	IncludeResources []string
-	// ExcludeNamespaces sets the list of namespaces to ignore while downscaling.
-	ExcludeNamespaces RegexList
-	// ExcludeWorkloads sets the list of workload names to ignore while downscaling.
-	ExcludeWorkloads RegexList
+	// ExcludeNamespaces sets the namespaces (by name or label selector) to ignore while downscaling.
+	ExcludeNamespaces ExcludeNamespaceFilter
+	// ExcludeWorkloads sets the workloads (by name or label selector) to ignore while downscaling.
+	ExcludeWorkloads ExcludeWorkloadFilter
 	// IncludeLabels sets the list of labels workloads have to match one of to be scaled.
 	IncludeLabels RegexList
 	// TimeAnnotation sets the annotation used for grace-period instead of creation time.
@@ -36,6 +38,10 @@ type CommonRuntimeConfiguration struct {
 	Timeout int
 	// Kubeconfig sets an optional kubeconfig to use for testing purposes instead of the in-cluster config.
 	Kubeconfig string
+	// DownscalePolicyEnabled sets if DownscalePolicy resources should be used as a scope.
+	DownscalePolicyEnabled bool
+	// DisableWorkloadScope sets the namespaces in which the workload scope is ignored.
+	DisableWorkloadScope WorkloadScopeFilter
 	// WorkloadDefinitionsFile sets the file operator workload definitions are loaded from.
 	WorkloadDefinitionsFile string
 }
@@ -49,13 +55,16 @@ func GetDefaultConfig() *CommonRuntimeConfiguration {
 		Debug:             false,
 		IncludeNamespaces: nil,
 		IncludeResources:  []string{"deployments"},
-		ExcludeNamespaces: RegexList{regexp.MustCompile("kube-system"), regexp.MustCompile("kube-downscaler")},
-		ExcludeWorkloads:  nil,
-		IncludeLabels:     nil,
-		TimeAnnotation:    "",
-		Kubeconfig:        "",
-		MetricsEnabled:    false,
-		JsonLogs:          false,
+		ExcludeNamespaces: ExcludeNamespaceFilter{
+			Namespaces: RegexList{regexp.MustCompile("kube-system"), regexp.MustCompile("kube-downscaler")},
+		},
+		ExcludeWorkloads:       ExcludeWorkloadFilter{},
+		IncludeLabels:          nil,
+		TimeAnnotation:         "",
+		Kubeconfig:             "",
+		MetricsEnabled:         false,
+		JsonLogs:               false,
+		DownscalePolicyEnabled: false,
 
 		WorkloadDefinitionsFile: DefaultWorkloadDefinitionsFile,
 	}
@@ -85,14 +94,24 @@ func (c *CommonRuntimeConfiguration) ParseCommonFlags() {
 		"restricts the downscaler to the specified resource types (default: deployments)",
 	)
 	flag.Var(
-		&c.ExcludeNamespaces,
+		&c.ExcludeNamespaces.Namespaces,
 		"exclude-namespaces",
 		"exclude namespaces from being scaled (default: kube-system,kube-downscaler)",
 	)
 	flag.Var(
-		&c.ExcludeWorkloads,
+		&c.ExcludeNamespaces.NamespaceSelector,
+		"exclude-namespaces-selector",
+		"exclude namespaces matching this label selector from being scaled (optional)",
+	)
+	flag.Var(
+		&c.ExcludeWorkloads.Workloads,
 		"exclude-deployments",
 		"exclude deployments from being scaled (optional)",
+	)
+	flag.Var(
+		&c.ExcludeWorkloads.WorkloadSelector,
+		"exclude-deployments-selector",
+		"exclude deployments matching this label selector from being scaled (optional)",
 	)
 	flag.Var(
 		&c.IncludeLabels,
@@ -135,6 +154,22 @@ func (c *CommonRuntimeConfiguration) ParseCommonFlags() {
 		false,
 		"sets logs in json format (default: false)",
 	)
+	flag.BoolVar(
+		&c.DownscalePolicyEnabled,
+		"downscale-policy",
+		false,
+		"use DownscalePolicy resources as a scope between the workload and the namespace scope; requires the CRD (default: false)",
+	)
+	flag.Var(
+		&c.DisableWorkloadScope.Namespaces,
+		"disable-workload-scope-for-namespaces",
+		"ignore the workload scope (workload annotations) in namespaces matching any of these regexes (optional)",
+	)
+	flag.Var(
+		&c.DisableWorkloadScope.NamespaceSelector,
+		"disable-workload-scope-for-namespaces-selector",
+		"ignore the workload scope (workload annotations) in namespaces matching this label selector (optional)",
+	)
 	flag.StringVar(
 		&c.Kubeconfig,
 		"k",
@@ -150,12 +185,37 @@ func (c *CommonRuntimeConfiguration) ParseCommonFlags() {
 }
 
 func (c *CommonRuntimeConfiguration) ParseConfigEnvVars() error {
-	if err := GetEnvValue("EXCLUDE_NAMESPACES", &c.ExcludeNamespaces); err != nil {
-		return fmt.Errorf("error while getting EXCLUDE_NAMESPACES environment variable: %w", err)
+	// an empty value is treated as unset, because an empty regex would match (and exclude) every namespace
+	if strings.TrimSpace(os.Getenv("EXCLUDE_NAMESPACES")) != "" {
+		if err := GetEnvValue("EXCLUDE_NAMESPACES", &c.ExcludeNamespaces.Namespaces); err != nil {
+			return fmt.Errorf("error while getting EXCLUDE_NAMESPACES environment variable: %w", err)
+		}
 	}
 
-	if err := GetEnvValue("EXCLUDE_DEPLOYMENTS", &c.ExcludeWorkloads); err != nil {
-		return fmt.Errorf("error while getting EXCLUDE_DEPLOYMENTS environment variable: %w", err)
+	if err := GetEnvValue("EXCLUDE_NAMESPACES_SELECTOR", &c.ExcludeNamespaces.NamespaceSelector); err != nil {
+		return fmt.Errorf("error while getting EXCLUDE_NAMESPACES_SELECTOR environment variable: %w", err)
+	}
+
+	// an empty value is treated as unset, because an empty regex would match (and exclude) every workload
+	if strings.TrimSpace(os.Getenv("EXCLUDE_DEPLOYMENTS")) != "" {
+		if err := GetEnvValue("EXCLUDE_DEPLOYMENTS", &c.ExcludeWorkloads.Workloads); err != nil {
+			return fmt.Errorf("error while getting EXCLUDE_DEPLOYMENTS environment variable: %w", err)
+		}
+	}
+
+	if err := GetEnvValue("EXCLUDE_DEPLOYMENTS_SELECTOR", &c.ExcludeWorkloads.WorkloadSelector); err != nil {
+		return fmt.Errorf("error while getting EXCLUDE_DEPLOYMENTS_SELECTOR environment variable: %w", err)
+	}
+
+	// an empty value is treated as unset, because an empty regex would match (and disable the workload scope in) every namespace
+	if strings.TrimSpace(os.Getenv("DISABLE_WORKLOAD_SCOPE_NAMESPACES")) != "" {
+		if err := GetEnvValue("DISABLE_WORKLOAD_SCOPE_NAMESPACES", &c.DisableWorkloadScope.Namespaces); err != nil {
+			return fmt.Errorf("error while getting DISABLE_WORKLOAD_SCOPE_NAMESPACES environment variable: %w", err)
+		}
+	}
+
+	if err := GetEnvValue("DISABLE_WORKLOAD_SCOPE_NAMESPACE_SELECTOR", &c.DisableWorkloadScope.NamespaceSelector); err != nil {
+		return fmt.Errorf("error while getting DISABLE_WORKLOAD_SCOPE_NAMESPACE_SELECTOR environment variable: %w", err)
 	}
 
 	return nil

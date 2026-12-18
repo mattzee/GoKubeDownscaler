@@ -21,6 +21,7 @@ import (
 	"github.com/caas-team/gokubedownscaler/internal/pkg/metrics"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/scalable"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/tracing"
+	"github.com/caas-team/gokubedownscaler/internal/pkg/util"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/values"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -292,21 +293,26 @@ func runCycle(
 		return nil, fmt.Errorf("failed to get workloads: %w", err)
 	}
 
+	scopeCandidates := scalable.FilterScopeCandidates(workloads, config.IncludeLabels, config.ExcludeNamespaces)
+
+	namespaceScopes, errs := client.GetNamespacesScopes(scopeCandidates, ctx)
+	if len(errs) > 0 {
+		handleNamespaceScopeParsingErrors(errs, config, currentNamespaceToMetrics)
+	}
+
 	workloads = scalable.FilterExcluded(
 		workloads,
 		config.IncludeLabels,
 		config.ExcludeNamespaces,
 		config.ExcludeWorkloads,
 		currentNamespaceToMetrics,
+		namespaceScopes,
 		slog.Default(),
 	)
 	span.SetAttributes(attribute.Int("downscaler.workloads", len(workloads)))
 	slog.Debug("scanning over workloads matching filters", "amount", len(workloads))
 
-	namespaceScopes, errs := client.GetNamespacesScopes(workloads, ctx)
-	if len(errs) > 0 {
-		handleNamespaceScopeParsingErrors(errs, config, currentNamespaceToMetrics)
-	}
+	policies := loadDownscalePolicies(client, config, namespaceScopes, ctx)
 
 	var waitGroup sync.WaitGroup
 	for _, workload := range workloads {
@@ -316,13 +322,15 @@ func runCycle(
 			defer waitGroup.Done()
 
 			processWorkload(
-				workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, currentNamespaceToMetrics, config, downscalerMetrics,
+				workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, policies, currentNamespaceToMetrics, config, downscalerMetrics,
 			)
 		}(workload)
 	}
 
 	waitGroup.Wait()
 	slog.Debug("successfully scanned all workloads in target")
+
+	policies.updateStatuses(client, ctx)
 
 	downscalerMetrics.UpdateMetrics(
 		config.MetricsEnabled,
@@ -340,7 +348,8 @@ func processWorkload(
 	client kubernetes.Client,
 	ctx context.Context,
 	scopeDefault, scopeCli, scopeEnv *values.Scope,
-	namespaceScopes map[string]*values.Scope,
+	namespaceScopes map[string]*values.NamespaceScope,
+	policies *downscalePolicies,
 	currentNamespaceToMetrics map[string]*metrics.NamespaceMetricsHolder,
 	config *runtimeConfiguration,
 	downscalerMetrics *metrics.Metrics,
@@ -366,7 +375,9 @@ func processWorkload(
 		return
 	}
 
-	err = scanWorkload(workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, workloadNamespaceMetrics, config, logger)
+	err = scanWorkload(
+		workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, policies, workloadNamespaceMetrics, config, logger,
+	)
 	if err != nil {
 		// A refusal is a deliberate safety stop (e.g. an operator not yet in a state it
 		// can be parked from), not a failure, so it is a warning and not a scan error.
@@ -465,13 +476,47 @@ func recordScalingError(err error, workloadNamespaceMetrics *metrics.NamespaceMe
 	workloadNamespaceMetrics.IncrementGenericErrorsCount()
 }
 
+// getWorkloadScope parses the workload scope from the workload annotations.
+// An empty scope is returned if the workload scope is disabled for the workload's namespace.
+func getWorkloadScope(
+	workload scalable.Workload,
+	namespaceLabels map[string]string,
+	eventLogger util.ResourceLogger,
+	config *runtimeConfiguration,
+	ctx context.Context,
+	logger *slog.Logger,
+) (*values.Scope, error) {
+	scopeWorkload := values.NewScope()
+
+	if config.DisableWorkloadScope.IsDisabled(workload.GetNamespace(), namespaceLabels) {
+		logger.Debug(
+			"workload scope is disabled for the namespace, ignoring workload annotations",
+			"annotations", workload.GetAnnotations(),
+		)
+
+		return scopeWorkload, nil
+	}
+
+	logger.Debug(
+		"parsing workload scope from annotations",
+		"annotations", workload.GetAnnotations(),
+	)
+
+	if err := scopeWorkload.GetScopeFromAnnotations(workload.GetAnnotations(), eventLogger, logger, ctx); err != nil {
+		return nil, fmt.Errorf("failed to parse workload scope from annotations: %w", err)
+	}
+
+	return scopeWorkload, nil
+}
+
 // scanWorkload runs a scan on the workload, determining the scaling and scaling the workload.
 func scanWorkload(
 	workload scalable.Workload,
 	client kubernetes.Client,
 	ctx context.Context,
 	scopeDefault, scopeCli, scopeEnv *values.Scope,
-	namespaceScopes map[string]*values.Scope,
+	namespaceScopes map[string]*values.NamespaceScope,
+	policies *downscalePolicies,
 	workloadNamespaceMetrics *metrics.NamespaceMetricsHolder,
 	config *runtimeConfiguration,
 	logger *slog.Logger,
@@ -480,23 +525,25 @@ func scanWorkload(
 
 	var err error
 
-	logger.Debug(
-		"parsing workload scope from annotations",
-		"annotations", workload.GetAnnotations(),
-	)
-
-	scopeWorkload := values.NewScope()
-	if err = scopeWorkload.GetScopeFromAnnotations(workload.GetAnnotations(), eventLogger, logger, ctx); err != nil {
-		workloadNamespaceMetrics.IncrementParsingWorkloadScopeErrorsCount()
-		return fmt.Errorf("failed to parse workload scope from annotations: %w", err)
-	}
-
-	scopeNamespace, exists := namespaceScopes[workload.GetNamespace()]
+	namespaceScope, exists := namespaceScopes[workload.GetNamespace()]
 	if !exists {
 		return newNamespaceScopeRetrieveError(workload.GetNamespace())
 	}
 
-	scopes := values.Scopes{scopeWorkload, scopeNamespace, scopeCli, scopeEnv, scopeDefault}
+	scopeNamespace := namespaceScope.Scope
+
+	scopeWorkload, err := getWorkloadScope(workload, namespaceScope.Labels, eventLogger, config, ctx, logger)
+	if err != nil {
+		workloadNamespaceMetrics.IncrementParsingWorkloadScopeErrorsCount()
+		return err
+	}
+
+	scopePolicy, logger, err := policies.getPolicyScopeForWorkload(workload, logger)
+	if err != nil {
+		return err
+	}
+
+	scopes := values.Scopes{scopeWorkload, scopePolicy, scopeNamespace, scopeCli, scopeEnv, scopeDefault}
 
 	logger.Debug("finished parsing all scopes", "scopes", scopes)
 
