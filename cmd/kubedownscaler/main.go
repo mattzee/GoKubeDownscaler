@@ -322,7 +322,8 @@ func runCycle(
 			defer waitGroup.Done()
 
 			processWorkload(
-				workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, policies, currentNamespaceToMetrics, config, downscalerMetrics,
+				workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, policies,
+				currentNamespaceToMetrics, config, downscalerMetrics,
 			)
 		}(workload)
 	}

@@ -1,4 +1,4 @@
-# Local build, deploy and test
+# Local Build, Deploy and Test
 
 Use this to check a change on your own machine before you push it: first the
 checks CI runs, then a run against real operators on Docker Desktop's
@@ -47,17 +47,17 @@ kubectl config use-context docker-desktop
 kubectl get nodes
 ```
 
-## 1. CI checks, locally
+## 1. CI Checks, Locally
 
 These match what the workflows in `.github/workflows` run.
 
-### 1.1 Go (pre-commit)
+### 1.1 Go (Pre-Commit)
 
 ```bash
 go build ./... && go vet ./... && go test ./...
 ```
 
-### 1.2 Helm chart (Lint helm chart)
+### 1.2 Helm Chart (Lint Helm Chart)
 
 ```bash
 CHART=deployments/chart
@@ -77,7 +77,7 @@ npx --yes @bitnami/readme-generator-for-helm@2.7.2 --values "$CHART/values.yaml"
 git diff --exit-code -- "$CHART/README.md"
 ```
 
-### 1.3 Images (Build and push Image, without the push)
+### 1.3 Images (Build and Push Image, without the Push)
 
 Both images, for both architectures the workflow publishes:
 
@@ -86,7 +86,7 @@ docker buildx build --platform linux/amd64,linux/arm64 -f build/kubedownscaler/D
 docker buildx build --platform linux/amd64,linux/arm64 -f build/admissioncontroller/Dockerfile .
 ```
 
-### 1.4 Chart package and signature (Build and push helm chart, without the push)
+### 1.4 Chart Package and Signature (Build and Push Helm Chart, without the Push)
 
 This signs with a throwaway key.
 It checks the packaging and signing steps;
@@ -104,13 +104,13 @@ helm verify "$OUT"/*.tgz --keyring "$GNUPGHOME/pubring.gpg"
 unset GNUPGHOME
 ```
 
-### 1.5 Workflow files
+### 1.5 Workflow Files
 
 ```bash
 actionlint
 ```
 
-## 2. Operators and the test environment
+## 2. Operators and the Test Environment
 
 This is laid out as it would be in a real cluster: each operator runs in its
 own namespace, and the sample workloads run in a namespace of their own,
@@ -134,7 +134,7 @@ RabbitMQ, Elasticsearch and Redis are scaled through the example definitions in
 Postgres and MongoDB are built into the downscaler, so they check that built-in
 scaling still works next to the definitions.
 
-### 2.1 The test environment namespace
+### 2.1 The Test Environment Namespace
 
 Create it first.
 The MongoDB Community operator is configured to watch it, and
@@ -145,7 +145,7 @@ namespace, which is how the operator works:
 kubectl create namespace downscaler-e2e --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-### 2.2 cert-manager
+### 2.2 Cert-Manager
 
 ```bash
 helm repo add jetstack https://charts.jetstack.io
@@ -182,7 +182,7 @@ kubectl -n cnpg-system rollout status deploy/cnpg-cloudnative-pg
 kubectl -n mongodb-operator rollout status deploy/mongodb-kubernetes-operator
 ```
 
-### 2.4 Sample workloads
+### 2.4 Sample Workloads
 
 Create the sample workloads, sized to fit on a laptop.
 They are in
@@ -206,7 +206,7 @@ kubectl -n downscaler-e2e wait --for=condition=Ready pod --all --timeout=10m
 kubectl -n downscaler-e2e wait mongodbcommunity/mongo --for=jsonpath='{.status.phase}'=Running --timeout=10m
 ```
 
-## 3. Run the downscaler
+## 3. Run the Downscaler
 
 Choose one. 3a is the quick loop for code changes. 3b also tests the chart:
 RBAC, the definitions ConfigMap and the Deployment.
@@ -220,7 +220,7 @@ operators own are left to their operators and are not scaled a second time.
 RESOURCES=deployments,statefulsets,cnpgclusters,mongodbcommunities,rabbitmqclusters,elasticsearches,redisreplications,redissentinels
 ```
 
-### 3a. From source, against the cluster
+### 3a. From Source, Against the Cluster
 
 As in the upstream [developing guide](../../website/content/contributing/0%20-%20developing/0%20-%20Downscaler.mdx).
 The chart renders the definitions file, so it matches what an install loads:
@@ -240,7 +240,7 @@ go run ./cmd/kubedownscaler -k ~/.kube/config --debug --interval=10s \
 
 Leave it running and use a second shell for section 4.
 
-### 3b. In the cluster, from the chart
+### 3b. In the Cluster, From the Chart
 
 Build the image, then install the chart from this checkout.
 Docker Desktop's
@@ -291,7 +291,8 @@ snap() {
   kubectl -n downscaler-e2e get redisreplication redis-replication -o jsonpath='{"replication clusterSize="}{.spec.clusterSize}{" original="}{.metadata.annotations.downscaler/original-replicas}{"\n"}'
   kubectl -n downscaler-e2e get redissentinel redis-sentinel -o jsonpath='{"sentinel clusterSize="}{.spec.clusterSize}{" original="}{.metadata.annotations.downscaler/original-replicas}{"\n"}'
   kubectl -n downscaler-e2e get cluster.postgresql.cnpg.io pg -o jsonpath='{"pg hibernation="}{.metadata.annotations.cnpg\.io/hibernation}{"\n"}'
-  kubectl -n downscaler-e2e get mongodbcommunity mongo -o jsonpath='{"mongo members="}{.spec.members}{" original="}{.metadata.annotations.downscaler/original-replicas}{" phase="}{.status.phase}{"\n"}'
+  kubectl -n downscaler-e2e get mongodbcommunity mongo \
+    -o jsonpath='{"mongo members="}{.spec.members}{" original="}{.metadata.annotations.downscaler/original-replicas}{" phase="}{.status.phase}{"\n"}'
   kubectl -n downscaler-e2e get statefulset,deployment -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas,ORIGINAL:.metadata.annotations.downscaler/original-replicas,GENERATION:.metadata.generation
 }
 snap
@@ -313,7 +314,7 @@ kubectl -n downscaler-e2e wait mongodbcommunity/mongo --for=jsonpath='{.status.p
 kubectl -n downscaler rollout status deploy/gkd-go-kube-downscaler
 ```
 
-### 4.2 Downscaler health
+### 4.2 Downscaler Health
 
 The probes and metrics answer on port 8080, the log shows the four definitions
 were loaded, and there are no RBAC errors:
@@ -332,7 +333,7 @@ The `loaded workload definitions` line lists `rabbitmqclusters`,
 The last command
 prints `0`.
 
-### 4.3 The whole environment
+### 4.3 The Whole Environment
 
 The environment's Namespace carries the window, so everything in it is scaled together.
 
@@ -390,7 +391,7 @@ kubectl annotate namespace downscaler-e2e downscaler/force-uptime-
 sleep 30; snap
 ```
 
-### 4.4 Each operator on its own
+### 4.4 Each Operator on Its Own
 
 The window goes on the operator's own resource instead of the Namespace, and
 overrides the Namespace for that resource only.
@@ -422,7 +423,7 @@ kubectl -n downscaler-e2e annotate rabbitmqcluster/rabbit downscaler/force-uptim
 
 The same three commands work for every resource in the table; Redis needs both of its resources annotated.
 
-### 4.5 Expired windows
+### 4.5 Expired Windows
 
 A force window can be an absolute time span.
 Once it has ended it counts as
@@ -461,7 +462,7 @@ kubectl annotate namespace downscaler-e2e downscaler/uptime- downscaler/force-do
 
 `web` is at 0 after the first check and back at 2 after the second.
 
-## 5. Tear down
+## 5. Tear Down
 
 ```bash
 kubectl delete namespace downscaler-e2e

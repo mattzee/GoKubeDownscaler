@@ -435,7 +435,7 @@ func TestEvaluateMutation(t *testing.T) {
 
 			req := currentTest.request(t)
 			input, _ := parseAdmissionReviewFromRequest(req)
-			workload, _ := scalable.ParseWorkloadFromRawObject("apps", "Deployment", "deployment", input.Request.Object.Raw)
+			workload := mustParseDeployment(t, input)
 
 			resp, err := handler.evaluateWorkloadMutation(context.Background(), workload, input, false, slog.Default())
 			require.NoError(t, err)
