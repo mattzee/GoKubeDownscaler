@@ -4,7 +4,7 @@
 // next to real operators, and checks downscaling and upscaling end to
 // end. It only runs with the e2e build tag:
 //
-//	go test -tags e2e -v -timeout 60m ./test/e2e/...
+//	go test -tags e2e -v -timeout 75m ./test/e2e/...
 //
 // The cluster is the current kubeconfig context, which must be a local one
 // (docker-desktop or kind-*). Environment:

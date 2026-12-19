@@ -68,6 +68,27 @@ brew install gofumpt
 go test -v --cover ./...
 ```
 
+#### Running the End-to-End Tests
+
+The end-to-end tests install real operators (RabbitMQ, Elasticsearch, Redis, CloudNativePG and MongoDB) and the downscaler's Helm chart on Docker Desktop's Kubernetes or a kind cluster.
+They scale every service down and back up, then check that each one still has the data written before the downscale.
+
+There are two profiles.
+`single` runs one copy of each service and is the default.
+`ha` runs three copies of each service, which tests leader election, quorum and replicas catching up after a restart.
+
+```bash
+kubectl config use-context docker-desktop
+
+# one copy of each service
+go test -tags e2e -v -timeout 75m ./test/e2e/...
+
+# three copies of each service
+E2E_PROFILE=ha go test -tags e2e -v -timeout 75m ./test/e2e/...
+```
+
+[deployments/local/README.md](./deployments/local/README.md#40-run-the-whole-suite-with-go) covers what each profile runs, the settings, how to follow a run and where the logs and report go.
+
 #### Running the Downscaler Locally
 
 The downscaler can be run locally by specifying a kubeconfig to use.
