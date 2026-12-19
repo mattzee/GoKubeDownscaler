@@ -18,11 +18,6 @@ Run the commands from the repository root, in order.
 - [5.
   Tear down](#5-tear-down)
 
-The [`Makefile`](Makefile) here is a different path: it deploys through Argo CD
-and expects Argo CD, Gitea and a registry to be installed already.
-This README
-needs none of those.
-
 ## 0. Prerequisites
 
 Install these however you prefer:

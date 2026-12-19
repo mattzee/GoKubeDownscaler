@@ -109,4 +109,4 @@ push_args=()
 [[ "${PLAIN_HTTP:-}" == 1 ]] && push_args=(--plain-http)
 helm push "$package" "$registry" ${push_args[@]+"${push_args[@]}"}
 ok "pushed $registry/$name:$chart_version"
-echo "    Argo CD: repoURL ${registry#oci://}, chart $name, targetRevision $chart_version"
+echo "    install with: helm install <release> $registry/$name --version $chart_version"
