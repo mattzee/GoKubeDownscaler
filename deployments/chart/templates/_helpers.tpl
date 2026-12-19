@@ -636,7 +636,7 @@ Create defined permissions for roles
     - list
     - update
 {{- end }}
-{{- include "go-kube-downscaler.workloadDefinitionPermissions" . }}
+{{- include "go-kube-downscaler.downscaleResourcePermissions" . }}
 {{- end }}
 
 {{/*
@@ -1001,7 +1001,7 @@ Create webhook resources
     - advanceddaemonsets
 {{ end -}}
 {{ end -}}
-{{- include "go-kube-downscaler.workloadDefinitionRules" (dict "Values" .Values "createUpdate" true) }}
+{{- include "go-kube-downscaler.downscaleResourceWebhookRules" (dict "Values" .Values "createUpdate" true) }}
 {{- end }}
 
 
@@ -1430,7 +1430,7 @@ resources include in annotationsCompliance
     - "UPDATE"
 {{- end }}
 {{ end -}}
-{{- include "go-kube-downscaler.workloadDefinitionRules" (dict "Values" .Values "createUpdate" $createUpdate) }}
+{{- include "go-kube-downscaler.downscaleResourceWebhookRules" (dict "Values" .Values "createUpdate" $createUpdate) }}
 {{- end }}
 
 {{/*
@@ -1462,44 +1462,13 @@ Validate annotationsCompliance combinations that JSON Schema cannot express.
 {{- end }}
 
 {{/*
-Name of the ConfigMap holding the workload definitions.
+RBAC rules for the custom resources of the included downscaleResources, plus the
+apps workloads any of them scale as children. A DownscaleResource created outside
+the chart gets its rules from a ClusterRole labelled
+kube-downscaler.io/aggregate-to-downscaler: "true" instead.
 */}}
-{{- define "go-kube-downscaler.workloadDefinitionsConfigMapName" -}}
-{{- printf "%s-workload-definitions" (include "go-kube-downscaler.fullname" .) | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
-{{/*
-"true" when an includedResources entry has a workload definition. Everything that
-wires definitions into the pods is gated on it, so installs that don't use
-definitions render exactly as before.
-*/}}
-{{- define "go-kube-downscaler.hasIncludedDefinitions" -}}
-{{- $definitions := .Values.workloadDefinitions | default dict }}
-{{- range $resource := .Values.includedResources }}
-{{- if index $definitions $resource }}true{{ end }}
-{{- end }}
-{{- end }}
-
-{{/*
-All workload definitions as the list the downscaler loads, each with its key as
-resource. Entries set to null are dropped, so a default can be removed.
-*/}}
-{{- define "go-kube-downscaler.workloadDefinitionsList" -}}
-{{- $list := list }}
-{{- range $resource, $definition := .Values.workloadDefinitions | default dict }}
-{{- if $definition }}
-{{- $list = append $list (merge (dict "resource" $resource) $definition) }}
-{{- end }}
-{{- end }}
-{{- toYaml $list }}
-{{- end }}
-
-{{/*
-RBAC rules for the included workload definitions, plus the apps workloads any of
-them scale as children.
-*/}}
-{{- define "go-kube-downscaler.workloadDefinitionPermissions" -}}
-{{- $definitions := .Values.workloadDefinitions | default dict }}
+{{- define "go-kube-downscaler.downscaleResourcePermissions" -}}
+{{- $definitions := .Values.downscaleResources | default dict }}
 {{- $children := dict }}
 {{- range $resource := .Values.includedResources }}
 {{- with index $definitions $resource }}
@@ -1529,10 +1498,11 @@ them scale as children.
 {{- end }}
 
 {{/*
-Admission rules for the included workload definitions. createUpdate adds CREATE.
+Admission rules for the custom resources of the included downscaleResources.
+createUpdate adds CREATE.
 */}}
-{{- define "go-kube-downscaler.workloadDefinitionRules" -}}
-{{- $definitions := .Values.workloadDefinitions | default dict }}
+{{- define "go-kube-downscaler.downscaleResourceWebhookRules" -}}
+{{- $definitions := .Values.downscaleResources | default dict }}
 {{- $createUpdate := .createUpdate }}
 {{- range $resource := .Values.includedResources }}
 {{- with index $definitions $resource }}
@@ -1559,17 +1529,3 @@ TestChartBuiltinResources keeps this list in step with the code.
 advancedcronjobs advanceddaemonsets advancedstatefulsets applications autoscalingrunnersets awselbservices awsnlbservices broadcastjobs clonesets cnpgclusters cronjobs daemonsets deployments gateways helmreleases horizontalpodautoscalers imagepulljobs ingresses jobs kafkabridges kafkaconnects kafkamirrormaker2s kruisestatefulsets kustomizations mariadbs mongodbcommunities poddisruptionbudgets postgresqls prometheuses rollouts scaledobjects services stacks statefulsets
 {{- end }}
 
-{{/*
-Fail the render when an includedResources entry is neither built in nor a
-workloadDefinitions key: a typo, or a default dropped with null while still
-included. Without this the downscaler would refuse to start after the install.
-*/}}
-{{- define "go-kube-downscaler.includedResources.validate" -}}
-{{- $builtins := splitList " " (include "go-kube-downscaler.builtinResources" .) }}
-{{- $definitions := .Values.workloadDefinitions | default dict }}
-{{- range $resource := .Values.includedResources }}
-{{- if not (or (has $resource $builtins) (index $definitions $resource)) }}
-{{- fail (printf "includedResources entry %q is neither a built-in resource nor defined in workloadDefinitions" $resource) }}
-{{- end }}
-{{- end }}
-{{- end }}

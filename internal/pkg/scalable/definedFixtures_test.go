@@ -8,48 +8,32 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/caas-team/gokubedownscaler/api/v1alpha1"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/definitions"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 )
 
-// exampleDefinitions loads the chart's example operator definitions, so tests
+// exampleDefinitions loads the chart's example DownscaleResources, so tests
 // exercise exactly what an install using that file runs.
 func exampleDefinitions(t *testing.T) map[string]*definitions.Definition {
 	t.Helper()
 
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "deployments", "chart", "examples", "operator-workload-definitions.yaml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "deployments", "chart", "examples", "downscale-resources.yaml"))
 	require.NoError(t, err)
 
 	var chartValues struct {
-		WorkloadDefinitions map[string]map[string]any `json:"workloadDefinitions"`
+		DownscaleResources map[string]v1alpha1.DownscaleResourceSpec `json:"downscaleResources"`
 	}
-	require.NoError(t, yaml.Unmarshal(data, &chartValues))
+	require.NoError(t, yaml.UnmarshalStrict(data, &chartValues), "each example must be a valid DownscaleResource spec")
 
-	names := make([]string, 0, len(chartValues.WorkloadDefinitions))
-	for name := range chartValues.WorkloadDefinitions {
-		names = append(names, name)
-	}
-
-	sort.Strings(names)
-
-	list := make([]map[string]any, 0, len(names))
-	for _, name := range names {
-		entry := chartValues.WorkloadDefinitions[name]
-		entry["resource"] = name
-		list = append(list, entry)
-	}
-
-	rendered, err := yaml.Marshal(list)
-	require.NoError(t, err)
-
-	defs, err := definitions.Parse(rendered)
-	require.NoError(t, err)
-
-	byResource := make(map[string]*definitions.Definition, len(defs))
-	for i := range defs {
-		byResource[defs[i].Resource] = &defs[i]
+	byResource := make(map[string]*definitions.Definition, len(chartValues.DownscaleResources))
+	for name, spec := range chartValues.DownscaleResources {
+		def := definitions.FromDownscaleResource(&v1alpha1.DownscaleResource{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
+		require.NoError(t, def.Validate(), name)
+		byResource[name] = &def
 	}
 
 	return byResource

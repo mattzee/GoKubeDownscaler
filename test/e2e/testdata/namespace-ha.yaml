@@ -1,6 +1,6 @@
 # The HA profile (E2E_PROFILE=ha): three copies of every service, trimmed so the
-# whole environment fits in a laptop's Docker Desktop (about 8 GB). Keep it in
-# step with environment.yaml, which is the single-copy profile.
+# whole test namespace fits in a laptop's Docker Desktop (about 8 GB). Keep it in
+# step with namespace.yaml, which is the single-copy profile.
 apiVersion: rabbitmq.com/v1beta1
 kind: RabbitmqCluster
 metadata:

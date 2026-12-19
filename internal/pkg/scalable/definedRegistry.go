@@ -1,19 +1,18 @@
 package scalable
 
 import (
-	"errors"
 	"fmt"
-	"log/slog"
 	"sort"
 	"strings"
 	"sync/atomic"
 
+	"github.com/caas-team/gokubedownscaler/api/v1alpha1"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/definitions"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// definitionRegistry indexes the loaded workload definitions. It is built once at
-// startup and never mutated afterwards; RegisterDefinitions swaps in a new one.
+// definitionRegistry indexes the registered workload definitions. It is never
+// mutated once built; RegisterDefinitions swaps in a new one.
 type definitionRegistry struct {
 	byResource  map[string]*definitions.Definition
 	byGroupKind map[schema.GroupKind]*definitions.Definition
@@ -69,16 +68,27 @@ var builtinGroupKinds = map[schema.GroupKind]struct{}{
 // because the lookups it serves (GetWorkloads, ParseWorkloadFromRawObject and the
 // owner-reference exclusion in FilterExcluded) are package functions with no
 // shared receiver, and threading it through all of them would change every
-// caller in both binaries. It is written once at startup, before the first scan.
+// caller in both binaries. The downscaler replaces it before each scan and the
+// webhook on a timer, from the DownscaleResources in the cluster.
 //
-//nolint:gochecknoglobals // written once at startup, read-only afterwards
+//nolint:gochecknoglobals // replaced as a whole, never mutated
 var registeredDefinitions atomic.Pointer[definitionRegistry]
 
-// RegisterDefinitions replaces the registered workload definitions. It fails if a
-// definition's resource name or group/kind shadows a built-in resource.
+// Rejection says why a definition is not used, as the reason and message of the
+// DownscaleResource's Valid condition.
+type Rejection struct {
+	Reason  string
+	Message string
+}
+
+// RegisterDefinitions replaces the registered workload definitions with the valid
+// ones in defs and returns why each other one was rejected, keyed by resource. A
+// definition is rejected if it is invalid, uses a built-in resource name or
+// group/kind, or uses a group/kind an earlier definition in defs already uses.
 // includeResources marks which definitions are in use.
-func RegisterDefinitions(defs []definitions.Definition, includeResources []string) error {
+func RegisterDefinitions(defs []definitions.Definition, includeResources []string) map[string]Rejection {
 	builtins := builtinResourceFuncs()
+	rejected := map[string]Rejection{}
 	registry := &definitionRegistry{
 		byResource:  make(map[string]*definitions.Definition, len(defs)),
 		byGroupKind: make(map[schema.GroupKind]*definitions.Definition, len(defs)),
@@ -89,13 +99,36 @@ func RegisterDefinitions(defs []definitions.Definition, includeResources []strin
 		def := &defs[i]
 		groupKind := schema.GroupKind{Group: def.Group, Kind: def.Kind}
 
+		if err := def.Validate(); err != nil {
+			rejected[def.Resource] = Rejection{Reason: v1alpha1.ReasonInvalidSpec, Message: err.Error()}
+			continue
+		}
+
 		if _, builtin := builtins[def.Resource]; builtin {
-			return fmt.Errorf("%w: resource %q is a built-in resource", definitions.ErrInvalidDefinition, def.Resource)
+			rejected[def.Resource] = Rejection{
+				Reason:  v1alpha1.ReasonBuiltIn,
+				Message: fmt.Sprintf("%q is a built-in resource name", def.Resource),
+			}
+
+			continue
 		}
 
 		if _, builtin := builtinGroupKinds[groupKind]; builtin {
-			return fmt.Errorf("%w: resource %q uses %s, which a built-in resource already handles",
-				definitions.ErrInvalidDefinition, def.Resource, groupKind)
+			rejected[def.Resource] = Rejection{
+				Reason:  v1alpha1.ReasonBuiltIn,
+				Message: fmt.Sprintf("%s is already handled by a built-in resource", groupKind),
+			}
+
+			continue
+		}
+
+		if other, taken := registry.byGroupKind[groupKind]; taken {
+			rejected[def.Resource] = Rejection{
+				Reason:  v1alpha1.ReasonDuplicate,
+				Message: fmt.Sprintf("%s is already handled by DownscaleResource %q", groupKind, other.Resource),
+			}
+
+			continue
 		}
 
 		registry.byResource[def.Resource] = def
@@ -111,28 +144,12 @@ func RegisterDefinitions(defs []definitions.Definition, includeResources []strin
 
 	registeredDefinitions.Store(registry)
 
-	return nil
+	return rejected
 }
 
-// ErrUnsupportedResource is returned when an included resource is neither built in nor defined.
-var ErrUnsupportedResource = errors.New("unsupported resource")
-
-// InitDefinitions loads and registers the workload definitions from path, then
-// checks that every included resource is built in or defined. It runs once at
-// startup; an error should stop the process so a bad configuration fails the
-// rollout instead of silently dropping resources.
-func InitDefinitions(path string, includeResources []string) error {
-	defs, err := definitions.Load(path)
-	if err != nil {
-		return fmt.Errorf("failed to load workload definitions: %w", err)
-	}
-
-	if err = RegisterDefinitions(defs, includeResources); err != nil {
-		return fmt.Errorf("failed to register workload definitions: %w", err)
-	}
-
-	slog.Info("loaded workload definitions", "file", path, "resources", RegisteredResources())
-
+// UnsupportedResources returns the included resources that are neither built in
+// nor registered. The downscaler skips them until a DownscaleResource defines them.
+func UnsupportedResources(includeResources []string) []string {
 	var unsupported []string
 
 	for _, resource := range includeResources {
@@ -141,12 +158,7 @@ func InitDefinitions(path string, includeResources []string) error {
 		}
 	}
 
-	if len(unsupported) > 0 {
-		return fmt.Errorf("%w: %s is neither built in nor defined in %s",
-			ErrUnsupportedResource, strings.Join(unsupported, ", "), path)
-	}
-
-	return nil
+	return unsupported
 }
 
 // IsSupportedResource reports whether resource is a built-in or registered resource name.

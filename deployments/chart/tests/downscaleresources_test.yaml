@@ -1,0 +1,217 @@
+suite: downscale resources
+release:
+  name: gkd
+  namespace: downscaler
+tests:
+  - it: creates no DownscaleResources by default
+    template: downscaleresources.yaml
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: creates one DownscaleResource per example, named by its key
+    template: downscaleresources.yaml
+    values:
+      - ../examples/downscale-resources.yaml
+    asserts:
+      - hasDocuments: { count: 4 }
+      - isKind: { of: DownscaleResource }
+      - equal: { path: apiVersion, value: kube-downscaler.io/v1alpha1 }
+      - equal: { path: metadata.name, value: elasticsearches }
+        documentIndex: 0
+      - equal: { path: spec.group, value: elasticsearch.k8s.elastic.co }
+        documentIndex: 0
+      - equal:
+          path: spec.suspend.setAnnotations
+          value: { eck.k8s.elastic.co/pause-orchestration: "true" }
+        documentIndex: 0
+      - notExists: { path: metadata.namespace }
+
+  - it: drops an example set to null and adds a user DownscaleResource
+    template: downscaleresources.yaml
+    values:
+      - ../examples/downscale-resources.yaml
+    set:
+      downscaleResources:
+        rabbitmqclusters: null
+        things:
+          group: example.com
+          version: v1
+          kind: Thing
+          replicas:
+            path: spec.size
+    asserts:
+      - hasDocuments: { count: 4 }
+      - equal: { path: metadata.name, value: things }
+        documentIndex: 3
+      - equal: { path: spec.replicas.path, value: spec.size }
+        documentIndex: 3
+
+  - it: rejects a key that is a built-in resource name
+    template: downscaleresources.yaml
+    set:
+      downscaleResources:
+        deployments:
+          group: example.com
+          version: v1
+          kind: Thing
+          replicas:
+            path: spec.size
+    asserts:
+      - failedTemplate:
+          errorPattern: 'downscaleResources key "deployments" is a built-in resource name'
+
+  - it: rejects an invalid entry
+    template: downscaleresources.yaml
+    set:
+      downscaleResources:
+        things:
+          group: example.com
+          version: v1
+          kind: Thing
+          unknownField: true
+    asserts:
+      - failedTemplate: {}
+
+  - it: no longer mounts definitions into the pods
+    templates: [deployment.yaml, webhookdeployment.yaml]
+    values:
+      - ../examples/downscale-resources.yaml
+    set:
+      includedResources: [deployments, rabbitmqclusters]
+      webhookController.enabled: true
+    asserts:
+      - notExists: { path: spec.template.spec.volumes }
+        template: deployment.yaml
+      - notExists: { path: 'spec.template.metadata.annotations["checksum/workload-definitions"]' }
+        template: deployment.yaml
+      - lengthEqual: { path: spec.template.spec.volumes, count: 1 }
+        template: webhookdeployment.yaml
+
+  - it: lets the downscaler read DownscaleResources and write their status
+    template: downscaleresourcesrbac.yaml
+    documentIndex: 0
+    asserts:
+      - isKind: { of: ClusterRole }
+      - equal: { path: metadata.name, value: gkd-go-kube-downscaler-downscale-resources }
+      - contains:
+          path: rules
+          content: { apiGroups: [kube-downscaler.io], resources: [downscaleresources], verbs: [get, list, watch] }
+      - contains:
+          path: rules
+          content: { apiGroups: [kube-downscaler.io], resources: [downscaleresources/status], verbs: [patch, update] }
+
+  - it: aggregates ClusterRoles for DownscaleResources created outside the chart
+    template: downscaleresourcesrbac.yaml
+    asserts:
+      - equal:
+          path: aggregationRule.clusterRoleSelectors[0].matchLabels
+          value: { kube-downscaler.io/aggregate-to-downscaler: "true" }
+        documentIndex: 2
+      - isKind: { of: ClusterRoleBinding }
+        documentIndex: 3
+      - equal: { path: roleRef.name, value: gkd-go-kube-downscaler-custom-resources }
+        documentIndex: 3
+
+  - it: binds the aggregated ClusterRole only in constrained namespaces
+    template: downscaleresourcesrbac.yaml
+    set:
+      constrainedNamespaces: [team-a, team-b]
+    asserts:
+      - hasDocuments: { count: 5 }
+      - isKind: { of: RoleBinding }
+        documentIndex: 3
+      - equal: { path: metadata.namespace, value: team-a }
+        documentIndex: 3
+      - equal: { path: metadata.namespace, value: team-b }
+        documentIndex: 4
+
+  - it: lets the webhook read DownscaleResources
+    template: webhookclusterrole.yaml
+    documentIndex: 0
+    set:
+      webhookController.enabled: true
+    asserts:
+      - contains:
+          path: rules
+          content: { apiGroups: [kube-downscaler.io], resources: [downscaleresources], verbs: [get, list, watch] }
+
+  - it: grants RBAC only for included DownscaleResources
+    template: clusterrole.yaml
+    documentIndex: 0
+    values:
+      - ../examples/downscale-resources.yaml
+    set:
+      includedResources: [deployments, rabbitmqclusters]
+    asserts:
+      - notContains:
+          path: rules
+          content: { apiGroups: [redis.redis.opstreelabs.in], resources: [redisreplications], verbs: [get, list, update] }
+      - contains:
+          path: rules
+          content: { apiGroups: [rabbitmq.com], resources: [rabbitmqclusters], verbs: [get, list, update] }
+      - notContains:
+          path: rules
+          content: { apiGroups: [apps], resources: [statefulsets], verbs: [get, list, update] }
+
+  - it: grants the child StatefulSet RBAC when a DownscaleResource has children
+    template: clusterrole.yaml
+    documentIndex: 0
+    values:
+      - ../examples/downscale-resources.yaml
+    set:
+      includedResources: [deployments, redissentinels]
+    asserts:
+      - contains:
+          path: rules
+          content: { apiGroups: [redis.redis.opstreelabs.in], resources: [redissentinels], verbs: [get, list, update] }
+      - contains:
+          path: rules
+          content: { apiGroups: [apps], resources: [statefulsets], verbs: [get, list, update] }
+
+  - it: generates RBAC for a user DownscaleResource with a plural
+    template: clusterrole.yaml
+    documentIndex: 0
+    set:
+      includedResources: [things]
+      downscaleResources:
+        things:
+          plural: thingies
+          group: example.com
+          version: v1
+          kind: Thing
+          replicas:
+            path: spec.size
+          children:
+            - kind: Deployment
+              match: ownerReference
+    asserts:
+      - contains:
+          path: rules
+          content: { apiGroups: [example.com], resources: [thingies], verbs: [get, list, update] }
+      - contains:
+          path: rules
+          content: { apiGroups: [apps], resources: [deployments], verbs: [get, list, update] }
+
+  - it: generates webhook rules for included DownscaleResources
+    template: mutatingwebhookconfiguration.yaml
+    values:
+      - ../examples/downscale-resources.yaml
+    set:
+      webhookController.enabled: true
+      includedResources: [deployments, rabbitmqclusters]
+    asserts:
+      - contains:
+          path: 'webhooks[0].rules'
+          content:
+            apiGroups: [rabbitmq.com]
+            apiVersions: ["*"]
+            operations: [CREATE, UPDATE]
+            resources: [rabbitmqclusters]
+      - lengthEqual: { path: 'webhooks[0].rules', count: 2 }
+
+  - it: accepts an included resource defined outside the chart
+    template: clusterrole.yaml
+    set:
+      includedResources: [deployments, madeelsewhere]
+    asserts:
+      - hasDocuments: { count: 2 }

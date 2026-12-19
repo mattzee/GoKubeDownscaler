@@ -1,13 +1,33 @@
 package definitions
 
 import (
-	"os"
-	"path/filepath"
+	"errors"
 	"testing"
 
+	"github.com/caas-team/gokubedownscaler/api/v1alpha1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 )
+
+// parse strictly reads a YAML list of definitions and validates each one.
+func parse(input string) ([]Definition, error) {
+	var defs []Definition
+	if err := yaml.UnmarshalStrict([]byte(input), &defs); err != nil {
+		return nil, err
+	}
+
+	var errs []error
+
+	for i := range defs {
+		if err := defs[i].Validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return defs, errors.Join(errs...)
+}
 
 // head is a definition's identity; tests append the fields under test.
 const head = "- resource: a\n  group: g\n  version: v\n  kind: K\n"
@@ -21,7 +41,7 @@ const validReplicas = `
     path: spec.replicas
 `
 
-func TestParse(t *testing.T) {
+func TestValidate(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -40,9 +60,11 @@ func TestParse(t *testing.T) {
   version: v1
   kind: Elasticsearch
   suspend:
-    annotation: eck.k8s.elastic.co/pause-orchestration
-    suspendedValue: "true"
-    resumedValue: "false"
+    setAnnotations:
+      eck.k8s.elastic.co/pause-orchestration: "true"
+  resume:
+    setAnnotations:
+      eck.k8s.elastic.co/pause-orchestration: "false"
   children:
     - kind: StatefulSet
       match: labelEqualsName
@@ -70,13 +92,13 @@ func TestParse(t *testing.T) {
 		{
 			name:    "no shape",
 			input:   head,
-			wantErr: "one of replicas or suspend is required",
+			wantErr: "either replicas, or suspend and resume, is required",
 		},
 		{
 			name: "both shapes",
 			input: head + "  replicas:\n    path: spec.x\n" +
-				"  suspend:\n    annotation: a/b\n    suspendedValue: \"true\"\n    resumedValue: \"false\"\n",
-			wantErr: "only one of replicas or suspend",
+				suspendAB("true") + resumeAB("false"),
+			wantErr: "not both",
 		},
 		{
 			name:    "bad path",
@@ -89,19 +111,40 @@ func TestParse(t *testing.T) {
 			wantErr: "must not be negative",
 		},
 		{
-			name:    "suspend without annotation",
-			input:   head + "  suspend:\n    suspendedValue: \"true\"\n    resumedValue: \"false\"\n",
-			wantErr: "suspend.annotation is required",
+			name:    "suspend without resume",
+			input:   head + suspendAB("true"),
+			wantErr: "suspend and resume must be set together",
 		},
 		{
-			name:    "suspend same values",
-			input:   head + "  suspend:\n    annotation: a/b\n    suspendedValue: \"x\"\n    resumedValue: \"x\"\n",
-			wantErr: "must differ",
+			name:    "resume without suspend",
+			input:   head + resumeAB("false"),
+			wantErr: "suspend and resume must be set together",
 		},
 		{
-			name:    "suspend missing values",
-			input:   head + "  suspend:\n    annotation: a/b\n",
-			wantErr: "are required",
+			name:    "suspend with no annotation",
+			input:   head + "  suspend:\n    setAnnotations: {}\n" + resumeAB("false"),
+			wantErr: "suspend.setAnnotations must set exactly one annotation",
+		},
+		{
+			name: "suspend with two annotations",
+			input: head + "  suspend:\n    setAnnotations:\n      a/b: \"true\"\n      c/d: \"true\"\n" +
+				resumeAB("false"),
+			wantErr: "suspend.setAnnotations must set exactly one annotation",
+		},
+		{
+			name:    "resume with an empty value",
+			input:   head + suspendAB("true") + resumeAB(""),
+			wantErr: "resume.setAnnotations needs an annotation name and a value",
+		},
+		{
+			name:    "suspend and resume set different annotations",
+			input:   head + suspendAB("true") + "  resume:\n    setAnnotations:\n      c/d: \"false\"\n",
+			wantErr: "must set the same annotation",
+		},
+		{
+			name:    "suspend and resume set the same value",
+			input:   head + suspendAB("x") + resumeAB("x"),
+			wantErr: "to different values",
 		},
 		{
 			name:    "removed fields are rejected, not ignored",
@@ -138,20 +181,13 @@ func TestParse(t *testing.T) {
 			input:   validReplicas + "  savings:\n    requestsPath: spec.r\n    groupsPath: spec.g\n",
 			wantErr: "only used with suspend",
 		},
-		{name: "duplicate resource", input: validReplicas + validReplicas, wantErr: "duplicate resource"},
-		{
-			name: "duplicate group and kind",
-			input: validReplicas +
-				"- resource: other\n  group: rabbitmq.com\n  version: v1\n  kind: RabbitmqCluster\n  replicas:\n    path: spec.replicas\n",
-			wantErr: "duplicate group and kind",
-		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := Parse([]byte(test.input))
+			_, err := parse(test.input)
 			if test.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -163,29 +199,48 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestLoad(t *testing.T) {
+func TestFromDownscaleResource(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	object := &v1alpha1.DownscaleResource{
+		ObjectMeta: metav1.ObjectMeta{Name: "elasticsearches"},
+		Spec: v1alpha1.DownscaleResourceSpec{
+			Group:   "elasticsearch.k8s.elastic.co",
+			Version: "v1",
+			Kind:    "Elasticsearch",
+			Suspend: &v1alpha1.DownscaleResourceAnnotations{SetAnnotations: map[string]string{"eck/pause": "true"}},
+			Resume:  &v1alpha1.DownscaleResourceAnnotations{SetAnnotations: map[string]string{"eck/pause": "false"}},
+			Children: []v1alpha1.DownscaleResourceChild{
+				{Kind: "StatefulSet", Match: MatchLabelEqualsName, Label: "elasticsearch.k8s.elastic.co/cluster-name"},
+			},
+			Savings: &v1alpha1.DownscaleResourceSavings{
+				GroupsPath: "spec.nodeSets", CountPath: "count", ContainersPath: "podTemplate.spec.containers",
+			},
+		},
+	}
 
-	defs, err := Load(filepath.Join(dir, "missing.yaml"))
-	require.NoError(t, err)
-	assert.Empty(t, defs)
+	def := FromDownscaleResource(object)
+	require.NoError(t, def.Validate())
+	assert.Equal(t, "elasticsearches", def.Resource, "the DownscaleResource's name is the include-resources name")
+	assert.Equal(t, "elasticsearches", def.GetPlural())
 
-	valid := filepath.Join(dir, "valid.yaml")
-	require.NoError(t, os.WriteFile(valid, []byte(validReplicas), 0o600))
+	key, suspended, resumed := def.SuspendAnnotation()
+	assert.Equal(t, []string{"eck/pause", "true", "false"}, []string{key, suspended, resumed})
+	assert.Equal(t, "elasticsearch.k8s.elastic.co/cluster-name", def.Children[0].Label)
+	assert.Equal(t, "spec.nodeSets", def.Savings.GroupsPath)
 
-	defs, err = Load(valid)
-	require.NoError(t, err)
-	require.Len(t, defs, 1)
-	assert.Equal(t, "rabbitmqclusters", defs[0].GetPlural())
-	assert.Equal(t, "spec.replicas", defs[0].Replicas.Path)
+	def.Suspend.SetAnnotations["eck/pause"] = "changed"
+	assert.Equal(t, "true", object.Spec.Suspend.SetAnnotations["eck/pause"], "the definition doesn't share maps with the object")
 
-	invalid := filepath.Join(dir, "invalid.yaml")
-	require.NoError(t, os.WriteFile(invalid, []byte("- resource: a\n"), 0o600))
-
-	_, err = Load(invalid)
-	require.ErrorIs(t, err, ErrInvalidDefinition)
+	replicas := FromDownscaleResource(&v1alpha1.DownscaleResource{
+		ObjectMeta: metav1.ObjectMeta{Name: "rabbitmqclusters"},
+		Spec: v1alpha1.DownscaleResourceSpec{
+			Group: "rabbitmq.com", Version: "v1beta1", Kind: "RabbitmqCluster", Plural: "rabbitmqclusters",
+			Replicas: &v1alpha1.DownscaleResourceReplicas{Path: "spec.replicas", Minimum: 1},
+		},
+	})
+	require.NoError(t, replicas.Validate())
+	assert.Equal(t, int32(1), replicas.Replicas.Minimum)
 }
 
 func TestGetPlural(t *testing.T) {
@@ -193,4 +248,13 @@ func TestGetPlural(t *testing.T) {
 
 	assert.Equal(t, "clusters", (&Definition{Resource: "cnpgclusters", Plural: "clusters"}).GetPlural())
 	assert.Equal(t, "cnpgclusters", (&Definition{Resource: "cnpgclusters"}).GetPlural())
+}
+
+// suspendAB and resumeAB build a suspend or resume step that sets annotation a/b to value.
+func suspendAB(value string) string {
+	return "  suspend:\n    setAnnotations:\n      a/b: \"" + value + "\"\n"
+}
+
+func resumeAB(value string) string {
+	return "  resume:\n    setAnnotations:\n      a/b: \"" + value + "\"\n"
 }

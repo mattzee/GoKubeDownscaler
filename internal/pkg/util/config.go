@@ -42,12 +42,7 @@ type CommonRuntimeConfiguration struct {
 	DownscalePolicyEnabled bool
 	// DisableWorkloadScope sets the namespaces in which the workload scope is ignored.
 	DisableWorkloadScope WorkloadScopeFilter
-	// WorkloadDefinitionsFile sets the file operator workload definitions are loaded from.
-	WorkloadDefinitionsFile string
 }
-
-// DefaultWorkloadDefinitionsFile is where the chart mounts the workload definitions.
-const DefaultWorkloadDefinitionsFile = "/etc/downscaler/workload-definitions.yaml"
 
 func GetDefaultConfig() *CommonRuntimeConfiguration {
 	return &CommonRuntimeConfiguration{
@@ -65,8 +60,6 @@ func GetDefaultConfig() *CommonRuntimeConfiguration {
 		MetricsEnabled:         false,
 		JsonLogs:               false,
 		DownscalePolicyEnabled: false,
-
-		WorkloadDefinitionsFile: DefaultWorkloadDefinitionsFile,
 	}
 }
 
@@ -175,12 +168,6 @@ func (c *CommonRuntimeConfiguration) ParseCommonFlags() {
 		"k",
 		"",
 		"kubeconfig to use instead of the in-cluster config (optional)",
-	)
-	flag.StringVar(
-		&c.WorkloadDefinitionsFile,
-		"workload-definitions-file",
-		DefaultWorkloadDefinitionsFile,
-		"file with operator workload definitions; a missing file means built-in resources only (default: "+DefaultWorkloadDefinitionsFile+")",
 	)
 }
 

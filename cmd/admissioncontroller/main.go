@@ -14,7 +14,6 @@ import (
 	"github.com/caas-team/gokubedownscaler/internal/api/kubernetes"
 	"github.com/caas-team/gokubedownscaler/internal/api/kubernetes/admission"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/metrics"
-	"github.com/caas-team/gokubedownscaler/internal/pkg/scalable"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/values"
 	apimachineryruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -47,15 +46,12 @@ const (
 	healthCheckName          = "healthz"
 	readyCheckName           = "readyz"
 	NamespaceCleanupInterval = 20 * time.Minute
+	// downscaleResourceRefreshInterval is how often the webhook rereads the DownscaleResources.
+	downscaleResourceRefreshInterval = 30 * time.Second
 )
 
 func main() {
 	config, scopeDefault, scopeCli, scopeEnv := initComponent()
-
-	if err := scalable.InitDefinitions(config.WorkloadDefinitionsFile, config.IncludeResources); err != nil {
-		slog.Error("invalid workload definitions", "error", err)
-		os.Exit(1)
-	}
 
 	scheme := apimachineryruntime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -94,6 +90,9 @@ func main() {
 
 	baseCtx := ctrl.SetupSignalHandler()
 	ctx, cancel := context.WithCancel(baseCtx)
+
+	go refreshDownscaleResources(client, config.IncludeResources, ctx)
+
 	cfg := setupConfig(config.Kubeconfig)
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -287,4 +286,21 @@ func toSet(items []string) map[string]struct{} {
 	}
 
 	return m
+}
+
+// refreshDownscaleResources rereads the DownscaleResources until ctx is canceled, so
+// the webhook handles the same resources as the downscaler. The downscaler writes
+// their status; the webhook only reads them.
+func refreshDownscaleResources(client kubernetes.Client, includeResources []string, ctx context.Context) {
+	for {
+		if err := client.RefreshDownscaleResources(includeResources, false, ctx); err != nil {
+			slog.Error("failed to refresh downscale resources, keeping the ones read before", "error", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(downscaleResourceRefreshInterval):
+		}
+	}
 }

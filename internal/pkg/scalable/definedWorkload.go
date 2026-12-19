@@ -168,16 +168,19 @@ func (d *definedReplicaResource) Compare(workloadCopy Workload) (jsondiff.Patch,
 //
 //nolint:nonamedreturns // named returns document the (current, target) contract of the interface
 func (d *definedSuspendResource) getSuspend() (currentValue, targetDownscaleState values.Replicas) {
-	current := d.GetAnnotations()[d.def.Suspend.Annotation] == d.def.Suspend.SuspendedValue
+	annotation, suspended, _ := d.def.SuspendAnnotation()
+	current := d.GetAnnotations()[annotation] == suspended
 
 	return values.BooleanReplicas(current), values.BooleanReplicas(true)
 }
 
-// setSuspend writes the definition's suspended or resumed value to its annotation.
+// setSuspend sets the definition's annotation to its suspend or resume value.
 func (d *definedSuspendResource) setSuspend(suspend bool) {
-	value := d.def.Suspend.ResumedValue
+	annotation, suspended, resumed := d.def.SuspendAnnotation()
+
+	value := resumed
 	if suspend {
-		value = d.def.Suspend.SuspendedValue
+		value = suspended
 	}
 
 	annotations := d.GetAnnotations()
@@ -185,7 +188,7 @@ func (d *definedSuspendResource) setSuspend(suspend bool) {
 		annotations = map[string]string{}
 	}
 
-	annotations[d.def.Suspend.Annotation] = value
+	annotations[annotation] = value
 	d.SetAnnotations(annotations)
 }
 

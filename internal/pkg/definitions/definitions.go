@@ -1,16 +1,16 @@
-// Package definitions loads and validates workload definitions: operator custom
-// resources described in configuration instead of a hand-written scaler. One
-// generic scaler (see scalable.definedResource) drives every definition.
+// Package definitions validates workload definitions: operator custom resources
+// described by a DownscaleResource instead of a hand-written scaler. One generic
+// scaler (see scalable.definedResource) drives every definition.
 package definitions
 
 import (
 	"errors"
 	"fmt"
-	"os"
+	"maps"
 	"regexp"
 	"strings"
 
-	"sigs.k8s.io/yaml"
+	"github.com/caas-team/gokubedownscaler/api/v1alpha1"
 )
 
 const (
@@ -25,17 +25,20 @@ const (
 
 // Definition describes one operator custom resource the downscaler can scale.
 type Definition struct {
-	// Resource is the name used in --include-resources.
+	// Resource is the name used in --include-resources: the DownscaleResource's name.
 	Resource string `json:"resource"`
 	// Plural is the CRD's plural resource name, used for RBAC and admission rules. Defaults to Resource.
 	Plural  string `json:"plural,omitempty"`
 	Group   string `json:"group"`
 	Version string `json:"version"`
 	Kind    string `json:"kind"`
-	// Replicas makes the resource replica-shaped. Exactly one of Replicas and Suspend is set.
+	// Replicas makes the resource replica-shaped. Set either Replicas, or Suspend and Resume.
 	Replicas *Replicas `json:"replicas,omitempty"`
-	// Suspend makes the resource suspend-shaped. Exactly one of Replicas and Suspend is set.
-	Suspend *Suspend `json:"suspend,omitempty"`
+	// Suspend makes the resource suspend-shaped: it says which annotation to set, and to what,
+	// to pause the operator when the resource is downscaled. It needs Resume.
+	Suspend *AnnotationStep `json:"suspend,omitempty"`
+	// Resume says what to set the same annotation to when the resource is upscaled again.
+	Resume *AnnotationStep `json:"resume,omitempty"`
 	// Children are workloads the operator does not scale itself when the parent is
 	// downscaled. A definition with children always scales them with the parent
 	// (see scalable.MustScaleChildren), whatever the scale-children setting.
@@ -52,11 +55,31 @@ type Replicas struct {
 	Minimum int32 `json:"minimum,omitempty"`
 }
 
-// Suspend describes a suspend-shaped resource, toggled by an annotation the operator honors.
-type Suspend struct {
-	Annotation     string `json:"annotation"`
-	SuspendedValue string `json:"suspendedValue"`
-	ResumedValue   string `json:"resumedValue"`
+// AnnotationStep sets annotations on the custom resource. Exactly one annotation is supported.
+type AnnotationStep struct {
+	SetAnnotations map[string]string `json:"setAnnotations"`
+}
+
+// annotation returns the step's single annotation and its value.
+//
+//nolint:nonamedreturns // named returns say which string is the key and which the value
+func (a *AnnotationStep) annotation() (key, value string) {
+	for key, value := range a.SetAnnotations {
+		return key, value
+	}
+
+	return "", ""
+}
+
+// SuspendAnnotation returns the annotation a suspend-shaped definition toggles, the value
+// that suspends the resource and the value that resumes it. Only call it on a valid
+// suspend-shaped definition.
+//
+//nolint:nonamedreturns // named returns say which value suspends and which resumes
+func (d *Definition) SuspendAnnotation() (key, suspended, resumed string) {
+	key, suspended = d.Suspend.annotation()
+
+	return key, suspended, d.Resume.SetAnnotations[key]
 }
 
 // Child describes how to find workloads owned by the parent.
@@ -97,68 +120,49 @@ var (
 	resourcePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 )
 
-// Load reads definitions from path. A missing file is not an error and yields no
-// definitions. Unknown fields and invalid definitions are errors.
-func Load(path string) ([]Definition, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-
-		return nil, fmt.Errorf("failed to read workload definitions file %q: %w", path, err)
+// FromDownscaleResource turns a DownscaleResource into a definition. It does not
+// validate it; call Validate.
+func FromDownscaleResource(object *v1alpha1.DownscaleResource) Definition {
+	spec := &object.Spec
+	def := Definition{
+		Resource: object.Name,
+		Plural:   spec.Plural,
+		Group:    spec.Group,
+		Version:  spec.Version,
+		Kind:     spec.Kind,
 	}
 
-	return Parse(data)
+	if spec.Replicas != nil {
+		def.Replicas = &Replicas{Path: spec.Replicas.Path, Minimum: spec.Replicas.Minimum}
+	}
+
+	if spec.Suspend != nil {
+		def.Suspend = &AnnotationStep{SetAnnotations: maps.Clone(spec.Suspend.SetAnnotations)}
+	}
+
+	if spec.Resume != nil {
+		def.Resume = &AnnotationStep{SetAnnotations: maps.Clone(spec.Resume.SetAnnotations)}
+	}
+
+	for _, child := range spec.Children {
+		def.Children = append(def.Children, Child{Kind: child.Kind, Match: child.Match, Label: child.Label})
+	}
+
+	if spec.Savings != nil {
+		def.Savings = &Savings{
+			GroupsPath:     spec.Savings.GroupsPath,
+			CountPath:      spec.Savings.CountPath,
+			RequestsPath:   spec.Savings.RequestsPath,
+			ContainersPath: spec.Savings.ContainersPath,
+		}
+	}
+
+	return def
 }
 
-// Parse strictly unmarshals and validates definitions.
-func Parse(data []byte) ([]Definition, error) {
-	var defs []Definition
-	if err := yaml.UnmarshalStrict(data, &defs); err != nil {
-		return nil, fmt.Errorf("failed to parse workload definitions: %w", err)
-	}
-
-	if err := Validate(defs); err != nil {
-		return nil, err
-	}
-
-	return defs, nil
-}
-
-// Validate checks every definition and that resource names and group+kinds are unique.
-func Validate(defs []Definition) error {
-	resources := map[string]struct{}{}
-	groupKinds := map[string]struct{}{}
-
-	var errs []error
-
-	for i := range defs {
-		def := &defs[i]
-
-		if err := def.validate(); err != nil {
-			errs = append(errs, fmt.Errorf("definition %d (%q): %w", i, def.Resource, err))
-			continue
-		}
-
-		if _, dup := resources[def.Resource]; dup {
-			errs = append(errs, fmt.Errorf("%w: duplicate resource %q", ErrInvalidDefinition, def.Resource))
-		}
-
-		resources[def.Resource] = struct{}{}
-
-		groupKind := def.Group + "/" + def.Kind
-		if _, dup := groupKinds[groupKind]; dup {
-			errs = append(errs, fmt.Errorf("%w: duplicate group and kind %q", ErrInvalidDefinition, groupKind))
-		}
-
-		groupKinds[groupKind] = struct{}{}
-	}
-
-	return errors.Join(errs...)
-}
-
-func (d *Definition) validate() error {
+// Validate checks the definition on its own. Clashes with built-in resources and
+// other definitions are checked when definitions are registered.
+func (d *Definition) Validate() error {
 	var errs []error
 
 	invalid := func(format string, args ...any) {
@@ -192,33 +196,65 @@ func (d *Definition) validate() error {
 
 func (d *Definition) validateShape(invalid func(string, ...any)) {
 	switch {
-	case d.Replicas == nil && d.Suspend == nil:
-		invalid("one of replicas or suspend is required")
-	case d.Replicas != nil && d.Suspend != nil:
-		invalid("only one of replicas or suspend may be set")
+	case d.Replicas == nil && d.Suspend == nil && d.Resume == nil:
+		invalid("either replicas, or suspend and resume, is required")
+	case d.Replicas != nil && (d.Suspend != nil || d.Resume != nil):
+		invalid("set either replicas, or suspend and resume, not both")
 	case d.Replicas != nil:
 		checkPath(invalid, "replicas.path", d.Replicas.Path, true)
 
 		if d.Replicas.Minimum < 0 {
 			invalid("replicas.minimum must not be negative")
 		}
-	case d.Suspend != nil:
-		d.Suspend.validate(invalid)
+	default:
+		d.validateSuspendResume(invalid)
 	}
 }
 
-func (s *Suspend) validate(invalid func(string, ...any)) {
-	if s.Annotation == "" {
-		invalid("suspend.annotation is required")
+func (d *Definition) validateSuspendResume(invalid func(string, ...any)) {
+	if d.Suspend == nil || d.Resume == nil {
+		invalid("suspend and resume must be set together")
+
+		return
 	}
 
-	if s.SuspendedValue == "" || s.ResumedValue == "" {
-		invalid("suspend.suspendedValue and suspend.resumedValue are required")
+	suspendOK := d.Suspend.validate(invalid, "suspend")
+	resumeOK := d.Resume.validate(invalid, "resume")
+
+	if !suspendOK || !resumeOK {
+		return
 	}
 
-	if s.SuspendedValue == s.ResumedValue {
-		invalid("suspend.suspendedValue and suspend.resumedValue must differ")
+	suspendKey, suspendValue := d.Suspend.annotation()
+	resumeKey, resumeValue := d.Resume.annotation()
+
+	if suspendKey != resumeKey {
+		invalid("suspend and resume must set the same annotation, got %q and %q", suspendKey, resumeKey)
+
+		return
 	}
+
+	if suspendValue == resumeValue {
+		invalid("suspend and resume must set %q to different values", suspendKey)
+	}
+}
+
+// validate checks the step sets exactly one annotation to a non-empty value, and reports whether it does.
+func (a *AnnotationStep) validate(invalid func(string, ...any), field string) bool {
+	if len(a.SetAnnotations) != 1 {
+		invalid("%s.setAnnotations must set exactly one annotation", field)
+
+		return false
+	}
+
+	key, value := a.annotation()
+	if key == "" || value == "" {
+		invalid("%s.setAnnotations needs an annotation name and a value", field)
+
+		return false
+	}
+
+	return true
 }
 
 func (c *Child) validate(invalid func(string, ...any), index int) {

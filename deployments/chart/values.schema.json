@@ -9,7 +9,7 @@
 	  "type": "object",
 	  "additionalProperties": { "type": "string" }
 	},
-	"workloadDefinition": {
+	"downscaleResourceSpec": {
 	  "type": "object",
 	  "additionalProperties": false,
 	  "required": [
@@ -52,27 +52,40 @@
 		  }
 		},
 		"suspend": {
-		  "type": "object",
-		  "additionalProperties": false,
-		  "required": [
-			"annotation",
-			"suspendedValue",
-			"resumedValue"
-		  ],
-		  "properties": {
-			"annotation": {
-			  "type": "string",
-			  "minLength": 1
-			},
-			"suspendedValue": {
-			  "type": "string",
-			  "minLength": 1
-			},
-			"resumedValue": {
-			  "type": "string",
-			  "minLength": 1
-			}
-		  }
+			  "type": "object",
+			  "additionalProperties": false,
+			  "required": [
+				"setAnnotations"
+			  ],
+			  "properties": {
+				"setAnnotations": {
+				  "type": "object",
+				  "minProperties": 1,
+				  "maxProperties": 1,
+				  "additionalProperties": {
+					"type": "string",
+					"minLength": 1
+				  }
+				}
+			  }
+		},
+		"resume": {
+			  "type": "object",
+			  "additionalProperties": false,
+			  "required": [
+				"setAnnotations"
+			  ],
+			  "properties": {
+				"setAnnotations": {
+				  "type": "object",
+				  "minProperties": 1,
+				  "maxProperties": 1,
+				  "additionalProperties": {
+					"type": "string",
+					"minLength": 1
+				  }
+				}
+			  }
 		},
 		"children": {
 		  "type": "array",
@@ -165,7 +178,8 @@
 		},
 		{
 		  "required": [
-			"suspend"
+			"suspend",
+			"resume"
 		  ]
 		}
 	  ]
@@ -402,12 +416,12 @@
 	  "items": {
 		"type": "string",
 		"pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
-		"description": "A built-in resource (advancedcronjobs, advanceddaemonsets, advancedstatefulsets, applications, autoscalingrunnersets, awselbservices, awsnlbservices, broadcastjobs, clonesets, cnpgclusters, cronjobs, daemonsets, deployments, gateways, helmreleases, horizontalpodautoscalers, imagepulljobs, ingresses, jobs, kafkabridges, kafkaconnects, kafkamirrormaker2s, kruisestatefulsets, kustomizations, mariadbs, mongodbcommunities, poddisruptionbudgets, postgresqls, prometheuses, rollouts, scaledobjects, services, stacks, statefulsets) or a workloadDefinitions key"
+		"description": "A built-in resource (advancedcronjobs, advanceddaemonsets, advancedstatefulsets, applications, autoscalingrunnersets, awselbservices, awsnlbservices, broadcastjobs, clonesets, cnpgclusters, cronjobs, daemonsets, deployments, gateways, helmreleases, horizontalpodautoscalers, imagepulljobs, ingresses, jobs, kafkabridges, kafkaconnects, kafkamirrormaker2s, kruisestatefulsets, kustomizations, mariadbs, mongodbcommunities, poddisruptionbudgets, postgresqls, prometheuses, rollouts, scaledobjects, services, stacks, statefulsets) or the name of a DownscaleResource"
 	  }
 	},
-	"workloadDefinitions": {
+	"downscaleResources": {
 	  "type": ["object", "null"],
-	  "description": "Operator custom resources scaled by the definition-driven scaler, keyed by the name used in includedResources. None by default.",
+	  "description": "DownscaleResources the chart creates, keyed by their name, which is the name used in includedResources. Each value is the DownscaleResource's spec. None by default.",
 	  "propertyNames": {
 		"pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
 	  },
@@ -417,7 +431,7 @@
 			"type": "null"
 		  },
 		  {
-			"$ref": "#/$defs/workloadDefinition"
+			"$ref": "#/$defs/downscaleResourceSpec"
 		  }
 		]
 	  }

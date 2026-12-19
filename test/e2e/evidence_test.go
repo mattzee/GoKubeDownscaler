@@ -148,6 +148,7 @@ func writeEvidenceReport(t *testing.T, passed bool) {
 	t.Helper()
 
 	evidenceMu.Lock()
+
 	checks := append([]checkProof(nil), checkProofs...)
 	scales := append([]scaleProof(nil), scaleProofs...)
 	evidenceMu.Unlock()

@@ -1,0 +1,21 @@
+{{- /*
+One DownscaleResource per downscaleResources entry. Entries set to null are
+dropped, so an example can be removed. A key may not be a built-in resource name.
+*/ -}}
+{{- $builtins := splitList " " (include "go-kube-downscaler.builtinResources" .) }}
+{{- range $name, $spec := .Values.downscaleResources | default dict }}
+{{- if $spec }}
+{{- if has $name $builtins }}
+{{- fail (printf "downscaleResources key %q is a built-in resource name" $name) }}
+{{- end }}
+---
+apiVersion: kube-downscaler.io/v1alpha1
+kind: DownscaleResource
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "go-kube-downscaler.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}
+{{- end }}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// A profile is one shape of the test environment. The tests are the same for
+// A profile is one shape of the test namespace. The tests are the same for
 // every profile; only the number of copies of each service changes. Services
 // behave differently with several copies (leader election, quorum, replicas
 // catching up), so a downscale is tested both ways.
@@ -21,8 +22,8 @@ import (
 //	E2E_PROFILE=single  one copy of each service (default)
 //	E2E_PROFILE=ha      three copies of each service
 type profile struct {
-	name    string
-	envFile string // in testdata
+	name          string
+	namespaceFile string // in testdata
 
 	rabbit        int64 // RabbitmqCluster spec.replicas
 	elasticsearch int64 // Elasticsearch nodeSet count
@@ -33,17 +34,21 @@ type profile struct {
 }
 
 var profiles = map[string]profile{
-	"single": {name: "single", envFile: "environment.yaml",
-		rabbit: 1, elasticsearch: 1, redis: 2, sentinel: 3, postgres: 1, mongo: 1},
-	"ha": {name: "ha", envFile: "environment-ha.yaml",
-		rabbit: 3, elasticsearch: 3, redis: 3, sentinel: 3, postgres: 3, mongo: 3},
+	"single": {
+		name: "single", namespaceFile: "namespace.yaml",
+		rabbit: 1, elasticsearch: 1, redis: 2, sentinel: 3, postgres: 1, mongo: 1,
+	},
+	"ha": {
+		name: "ha", namespaceFile: "namespace-ha.yaml",
+		rabbit: 3, elasticsearch: 3, redis: 3, sentinel: 3, postgres: 3, mongo: 3,
+	},
 }
 
 // active is the profile this run uses, set by TestMain from E2E_PROFILE.
 var active profile
 
 // profileLabel on the test namespace records which profile it was set up
-// with: an environment cannot be switched in place, because some operators
+// with: a test namespace cannot be switched in place, because some operators
 // (RabbitMQ among them) refuse to scale a cluster down to fewer nodes.
 const profileLabel = "e2e.downscaler/profile"
 
@@ -73,7 +78,7 @@ func selectProfile() error {
 // namespaceProfile is the profile the test namespace was set up with, or ""
 // when the namespace does not exist or has no label.
 func namespaceProfile(ctx context.Context) string {
-	ns, err := k8s.kube.CoreV1().Namespaces().Get(ctx, envNamespace, metav1.GetOptions{})
+	ns, err := k8s.kube.CoreV1().Namespaces().Get(ctx, testNamespace, metav1.GetOptions{})
 	if err != nil {
 		return ""
 	}
@@ -81,19 +86,26 @@ func namespaceProfile(ctx context.Context) string {
 	return ns.Labels[profileLabel]
 }
 
-// prepareNamespace creates the test namespace labelled with the active
+// prepareNamespace creates the test namespace labeled with the active
 // profile, first deleting it if it was set up with another profile.
 func prepareNamespace(ctx context.Context) error {
 	if was := namespaceProfile(ctx); was != "" && was != active.name {
-		progress("the test namespace was set up for profile %q; deleting it to set up %q", was, active.name)
+		// The namespace stays, with the downscaler's permissions in it; only the
+		// services and their storage go, since some operators (RabbitMQ among
+		// them) refuse to shrink a cluster in place.
+		progress("the test namespace was set up for profile %q; removing its services to set up %q", was, active.name)
 
-		if err := kubectl("delete", "namespace", envNamespace, "--wait=true", "--timeout=10m"); err != nil {
+		if err := firstError(
+			kubectl("delete", "-n", testNamespace, "--ignore-not-found", "--wait=true", "--timeout=10m",
+				"-f", filepath.Join(repoRoot, "test", "e2e", "testdata", profiles[was].namespaceFile)),
+			kubectl("delete", "pvc", "--all", "-n", testNamespace, "--wait=true", "--timeout=5m"),
+		); err != nil {
 			return err
 		}
 	}
 
 	return kubectlApplyStdin(fmt.Sprintf("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: %s\n",
-		envNamespace, profileLabel, active.name))
+		testNamespace, profileLabel, active.name))
 }
 
 // checkSkippedSetup refuses E2E_SKIP_SETUP=1 when the namespace was set up

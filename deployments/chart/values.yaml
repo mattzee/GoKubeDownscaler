@@ -70,9 +70,9 @@ includedResources:
   # RabbitmqCluster / Elasticsearch / RedisReplication), and the operator
   # reconciles its own workloads from it. Do NOT also add the operators'
   # StatefulSets here — the generic statefulsets scaler is kept off operator-
-  # owned StatefulSets via supportedOwnerKinds and workloadDefinitions, and
+  # owned StatefulSets via supportedOwnerKinds and DownscaleResources, and
   # doubling up would fight the operator. The rabbitmq, elasticsearch and
-  # redis entries need workloadDefinitions (see below). Enable a data engine by uncommenting only its CR entry.
+  # redis entries need downscaleResources (see below). Enable a data engine by uncommenting only its CR entry.
 #  - postgresqls
 #  - mongodbcommunities
 #  - cnpgclusters
@@ -92,28 +92,33 @@ includedResources:
 #  - imagepulljobs
 #  - advanceddaemonsets
 
-## @param workloadDefinitions [object, nullable] Operator custom resources scaled by the generic definition-driven scaler, keyed by the name used in includedResources
-# Each entry describes one operator custom resource, so supporting a new
-# operator is a values change instead of a code change. The downscaler only
-# scales a definition that is also listed in includedResources, and RBAC and
-# admission rules are generated for exactly those. Fields:
+## @param downscaleResources [object, nullable] DownscaleResources the chart creates, keyed by their name, which is the name used in includedResources
+# A DownscaleResource tells the downscaler how to scale an operator's custom
+# resource, so supporting a new operator needs no code change. The chart creates
+# one DownscaleResource per entry, and generates RBAC and admission rules for the
+# ones that are also in includedResources. Each entry is the DownscaleResource's
+# spec (see `kubectl explain downscaleresource.spec`):
 #   group, version, kind   the custom resource's API group, version and kind
-#   plural                 the CRD's plural resource name, if it differs from the key
-#   replicas.path          dot path to an integer replica field (replica-shaped), with
+#   plural                 the custom resource's plural name, if it differs from the key
+#   replicas.path          dot path to an integer replica field, with
 #   replicas.minimum       an optional floor that downscales are clamped to
-#   suspend.annotation     annotation that suspends the resource when set to
-#   suspend.suspendedValue suspendedValue and resumes it when set to resumedValue
-#   suspend.resumedValue   (suspend-shaped)
+#   suspend.setAnnotations the annotation, and its value, that pauses the operator
+#                          when the resource is downscaled
+#   resume.setAnnotations  the same annotation's value that lets the operator run
+#                          again when the resource is upscaled
 #   children               StatefulSets/Deployments the operator leaves running,
 #                          always scaled with the parent, matched by ownerReference
 #                          or by a label equal to the parent's name
 #   savings                where pod resource requests live, for the saved-resources
 #                          metric: requestsPath or containersPath, plus for suspend
 #                          countPath (pods per group) and groupsPath (list of groups)
-# Keys must be lowercase names that do not clash with a built-in resource.
-# Default: none. Example definitions for RabbitMQ, Elasticsearch and Redis are
-# in examples/operator-workload-definitions.yaml.
-workloadDefinitions: null
+# Keys must be lowercase names that do not clash with a built-in resource. A
+# DownscaleResource created outside the chart works too; give the downscaler
+# access to its custom resource with a ClusterRole labelled
+# kube-downscaler.io/aggregate-to-downscaler: "true".
+# Default: none. DownscaleResources for RabbitMQ, Elasticsearch and Redis are in
+# examples/downscale-resources.yaml.
+downscaleResources: null
 #  rabbitmqclusters:
 #    group: rabbitmq.com
 #    version: v1beta1

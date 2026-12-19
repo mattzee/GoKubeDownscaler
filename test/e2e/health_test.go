@@ -18,7 +18,7 @@ import (
 // downscaler set the replicas back. A scale-up that leaves an operator stuck
 // (e.g. a MongoDB agent that never reaches its goal state) fails here.
 
-// operatorHealth is what "healthy" means for one operator in the test environment.
+// operatorHealth is what "healthy" means for one operator in the test namespace.
 type operatorHealth struct {
 	operator string  // matches operatorScenario.name
 	signals  string  // the signals checked, in words, for the log
@@ -247,7 +247,7 @@ func deploymentReady(name string) check {
 	return check{
 		name: fmt.Sprintf("Deployment %s has every replica ready", name),
 		ok: func(ctx context.Context) (bool, string) {
-			deploy, err := k8s.kube.AppsV1().Deployments(envNamespace).Get(ctx, name, metav1.GetOptions{})
+			deploy, err := k8s.kube.AppsV1().Deployments(testNamespace).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
 				return false, err.Error()
 			}

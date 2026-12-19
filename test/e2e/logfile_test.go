@@ -105,6 +105,7 @@ func teeOutput(path string) func() {
 		}
 
 		wg.Wait()
+
 		_ = file.Close()
 	}
 }

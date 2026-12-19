@@ -208,13 +208,13 @@ Some operators do not scale their own workloads down.
 Elasticsearch's `pause-orchestration` stops reconciliation without stopping pods.
 The MongoDBCommunity operator short-circuits once `members` is 0.
 For those the CR scaler also scales the child StatefulSets itself.
-Built-in scalers such as MongoDBCommunities do this on their own, and so does any workload definition that lists `children`:
+Built-in scalers such as MongoDBCommunities do this on their own, and so does any DownscaleResource that lists `children`:
 they are scaled whether or not [downscaler/scale-children](ref:docs-values#scale-children) is set.
 
 The RabbitMQ, Elasticsearch and Redis kinds are not compiled in.
-They are [workload definitions](#workload-definitions).
-The chart ships none by default; ready-made ones are in
-`examples/operator-workload-definitions.yaml` in the chart, and can be changed or joined by other operators through Helm values alone.
+They are [DownscaleResources](#downscaleresources).
+The chart creates none by default; ready-made ones are in
+`examples/downscale-resources.yaml` in the chart, and can be changed or joined by other operators through Helm values alone.
 
 ### Postgresqls
 
@@ -309,19 +309,21 @@ This happens whether or not [downscaler/scale-children](ref:docs-values#scale-ch
 - id: redisreplications
 - resource: redisreplication.v1beta2.redis.redis.opstreelabs.in
 
-Scales by setting the replica count to the [downscale replicas](ref:docs-values#downscale-replicas) via `spec.clusterSize`.
+Sets the `redisreplication.opstreelabs.in/skip-reconcile` annotation to `"true"` and scales the Redis StatefulSet to 0.
+Scaling up sets the annotation back to `"false"` and restores the StatefulSet.
+`spec.clusterSize` is never changed.
+If it were, the operator would resize the StatefulSet back from it while the downscaler was scaling it down.
 Requires the [Redis Operator by OpsTree Labs](https://github.com/OT-CONTAINER-KIT/redis-operator).
+The operator only recognises the annotation in lowercase, even though its docs spell it `redisReplication`.
 
 ### RedisSentinels
 
 - id: redissentinels
 - resource: redissentinel.v1beta2.redis.redis.opstreelabs.in
 
-Scales by setting the replica count to the [downscale replicas](ref:docs-values#downscale-replicas) via `spec.clusterSize`.
+Scales the same way as RedisReplications, with the `redissentinel.opstreelabs.in/skip-reconcile` annotation and the sentinel StatefulSet.
 Requires the [Redis Operator by OpsTree Labs](https://github.com/OT-CONTAINER-KIT/redis-operator).
-The CRD forbids a `clusterSize` of 0, so the CR is floored at 1 and the sentinel StatefulSet (owned by the RedisSentinel)
-is scaled to 0 as a child.
-This happens whether or not [downscaler/scale-children](ref:docs-values#scale-children) is set.
+For both kinds, the StatefulSet is scaled whether or not [downscaler/scale-children](ref:docs-values#scale-children) is set.
 
 ### KafkaConnects
 
@@ -409,49 +411,94 @@ Scales by setting the node selector to match none of the nodes, which stops pods
 
 Scales by setting the suspend property to true, which pauses reconciliation of the HelmRelease until it is upscaled again.
 
-## Workload Definitions
+## DownscaleResources
 
-Operator custom resources that are scaled by one value can be described in configuration instead of code.
-The chart's `workloadDefinitions` value (empty by default) is rendered into a ConfigMap, mounted into the downscaler and the webhook,
-and loaded at startup from [`--workload-definitions-file`](ref:docs-runtime-configuration#workload-definitions-file)
-(default `/etc/downscaler/workload-definitions.yaml`).
-The same value generates the RBAC rules, webhook rules and admission-policy rules, so they cannot drift apart.
-Changing a definition rolls the pods through a checksum annotation.
+Operator custom resources that are scaled by one value can be described by a `DownscaleResource` instead of code.
+`DownscaleResource` is a cluster-scoped custom resource in the `kube-downscaler.io/v1alpha1` API.
+Its name is the resource name used in [`--include-resources`](ref:docs-runtime-configuration#include-resources).
 
-A definition is only used for resources listed in [`--include-resources`](ref:docs-runtime-configuration#include-resources).
-The ConfigMap, mount, flag and checksum are only rendered when at least one included resource has a definition,
-so installs that don't use definitions are unchanged.
-An invalid definition, or an included resource that is neither built in nor defined, stops the downscaler at startup
-so a bad values change fails the rollout instead of silently skipping workloads.
+The downscaler reads the DownscaleResources before every scan, so a new or changed one is used without a restart.
+The webhook rereads them every 30 seconds.
+A DownscaleResource is only used if its name is in `--include-resources`.
+
+The downscaler sets a `Valid` condition on each DownscaleResource:
+
+- `True` with reason `Registered` when it is used.
+- `False` with reason `InvalidSpec`, `BuiltIn` or `Duplicate` when it is not, with a message that says why.
+  `BuiltIn` means its name, or its group and kind, belong to a built-in resource.
+  `Duplicate` means another DownscaleResource, earlier by name, already handles the same group and kind.
+
+```bash
+kubectl get downscaleresources
+```
+
+An included resource that is neither built in nor defined by a DownscaleResource is skipped, and the downscaler logs a warning.
+
+### Creating DownscaleResources With the Chart
+
+The chart's `downscaleResources` value (empty by default) creates one DownscaleResource per key.
+For the ones in `includedResources`, the same value also generates the RBAC rules and the webhook rules, so they cannot drift apart.
+
+The `DownscaleResource` CRD is installed from the chart's `crds/` directory.
+As for every CRD installed by Helm, it is not upgraded by `helm upgrade`, so apply it yourself when you upgrade:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/caas-team/GoKubeDownscaler/refs/heads/main/deployments/chart/crds/kube-downscaler.io_downscaleresources.yaml
+```
+
+### Creating DownscaleResources Yourself
+
+A DownscaleResource can also be applied with `kubectl` or through GitOps.
+Do this when more than one downscaler runs in the cluster, for example one per team with `constrainedNamespaces`:
+DownscaleResources are cluster-wide, so two releases can't both create the same one through the chart.
+Every downscaler that includes a DownscaleResource uses it.
+The downscaler then needs access to the custom resource it describes.
+Give it access with a ClusterRole labelled `kube-downscaler.io/aggregate-to-downscaler: "true"`:
+the chart's ClusterRole picks up its rules automatically.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: downscaler-things
+  labels:
+    kube-downscaler.io/aggregate-to-downscaler: "true"
+rules:
+  - apiGroups: [example.com]
+    resources: [things]
+    verbs: [get, list, update]
+```
+
+The chart's webhook rules only cover the DownscaleResources it creates itself.
 
 ### Schema
 
-Each key of `workloadDefinitions` is the resource name used in `--include-resources`.
-It must be lowercase and must not be a built-in resource, and its group and kind must not be one a built-in resource already handles.
+These are the fields of a DownscaleResource's `spec`, and of each `downscaleResources` entry in the chart.
+The name must be lowercase and must not be a built-in resource, and the group and kind must not be one a built-in resource already handles.
 
-| Field                                              | Required                      | Description                                                                                                                                                                                                                                |
-| -------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `group`, `version`, `kind`                         | yes                           | The custom resource's API group, version and kind.                                                                                                                                                                                         |
-| `plural`                                           | no                            | The CRD's plural resource name, used for RBAC and admission rules. Defaults to the key.                                                                                                                                                    |
-| `replicas.path`                                    | one of `replicas` / `suspend` | Dot-separated path to an integer replica field.                                                                                                                                                                                            |
-| `replicas.minimum`                                 | no                            | Downscale targets below this are clamped to it. Default 0.                                                                                                                                                                                 |
-| `suspend.annotation`                               | one of `replicas` / `suspend` | The annotation the operator honours to suspend the resource.                                                                                                                                                                               |
-| `suspend.suspendedValue`, `suspend.resumedValue`   | with `suspend`                | The values that mean suspended and resumed. A missing annotation reads as resumed.                                                                                                                                                         |
-| `children[].kind`                                  | no                            | `StatefulSet` or `Deployment` workloads the operator leaves running, always scaled to 0 with the parent.                                                                                                                                   |
-| `children[].match`                                 | with `children`               | `ownerReference` (an owner reference to the parent's group, kind and name) or `labelEqualsName` (the `label` equals the parent's name).                                                                                                    |
-| `children[].label`                                 | with `labelEqualsName`        | The label key to match.                                                                                                                                                                                                                    |
-| `savings.requestsPath` or `savings.containersPath` | no                            | Where one pod's resource requests live, for the saved-resources metric: a requests map, or a container list whose requests are summed. Without `savings` the metric reports 0 for the kind.                                                |
-| `savings.countPath`, `savings.groupsPath`          | no                            | Suspend-shaped only. `countPath` is the number of pods (default 1). With `groupsPath`, the other paths are relative to each item of that list and the results are summed. Replica-shaped kinds multiply by the change in replicas instead. |
+| Field                                              | Required                              | Description                                                                                                                                                                                                                                |
+| -------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `group`, `version`, `kind`                         | yes                                   | The custom resource's API group, version and kind.                                                                                                                                                                                         |
+| `plural`                                           | no                                    | The custom resource's plural name, used for RBAC and admission rules. Defaults to the name.                                                                                                                                                |
+| `replicas.path`                                    | `replicas`, or `suspend` and `resume` | Dot-separated path to an integer replica field.                                                                                                                                                                                            |
+| `replicas.minimum`                                 | no                                    | Downscale targets below this are clamped to it. Default 0.                                                                                                                                                                                 |
+| `suspend.setAnnotations`                           | with `resume`, instead of `replicas`  | The one annotation, and its value, that pauses the operator when the resource is downscaled.                                                                                                                                               |
+| `resume.setAnnotations`                            | with `suspend`                        | The same annotation with the value that lets the operator run again when the resource is upscaled. A missing annotation counts as running.                                                                                                 |
+| `children[].kind`                                  | no                                    | `StatefulSet` or `Deployment` workloads the operator leaves running, always scaled to 0 with the parent.                                                                                                                                   |
+| `children[].match`                                 | with `children`                       | `ownerReference` (an owner reference to the parent's group, kind and name) or `labelEqualsName` (the `label` equals the parent's name).                                                                                                    |
+| `children[].label`                                 | with `labelEqualsName`                | The label key to match.                                                                                                                                                                                                                    |
+| `savings.requestsPath` or `savings.containersPath` | no                                    | Where one pod's resource requests live, for the saved-resources metric: a requests map, or a container list whose requests are summed. Without `savings` the metric reports 0 for the kind.                                                |
+| `savings.countPath`, `savings.groupsPath`          | no                                    | Suspend-shaped only. `countPath` is the number of pods (default 1). With `groupsPath`, the other paths are relative to each item of that list and the results are summed. Replica-shaped kinds multiply by the change in replicas instead. |
 
 ### Example
 
-Definitions for the RabbitMQ, Elasticsearch and Redis kinds are in the chart's
-`examples/operator-workload-definitions.yaml`.
+DownscaleResources for the RabbitMQ, Elasticsearch and Redis kinds are in the chart's
+`examples/downscale-resources.yaml`.
 Pass it with `-f` (or copy the entries you need) and add the resources to `includedResources`.
 Two of them show the shapes:
 
 ```yaml
-workloadDefinitions:
+downscaleResources:
   rabbitmqclusters:
     group: rabbitmq.com
     version: v1beta1
@@ -462,28 +509,31 @@ workloadDefinitions:
     group: elasticsearch.k8s.elastic.co
     version: v1
     kind: Elasticsearch
-    suspend:
-      annotation: eck.k8s.elastic.co/pause-orchestration
-      suspendedValue: "true"
-      resumedValue: "false"
+    suspend: # when scaling down, ECK stops managing the cluster
+      setAnnotations:
+        eck.k8s.elastic.co/pause-orchestration: "true"
+    resume: # when scaling up, ECK manages the cluster again
+      setAnnotations:
+        eck.k8s.elastic.co/pause-orchestration: "false"
     children:
       - kind: StatefulSet
         match: labelEqualsName
         label: elasticsearch.k8s.elastic.co/cluster-name
 ```
 
-Set a key to `null` to drop a default, and add `includedResources` entries for the definitions you want scaled.
+Set a key to `null` to drop an example, and add `includedResources` entries for the DownscaleResources you want scaled.
 
 ### Adding an Operator
 
 1. Find the one value that downscales the resource.
-   If it is an integer count, the definition is replica-shaped.
+   If it is an integer count, the DownscaleResource is replica-shaped.
    If it is an annotation that the operator honours, it is suspend-shaped.
 2. Check whether the operator keeps pods running after that change, as ECK does when paused.
    If it does, add `children` so the downscaler scales the StatefulSets or Deployments itself.
 3. Check whether the CRD forbids 0.
    If it does, set `replicas.minimum` and let a child scale the last pods down.
-4. Add the key to `includedResources` and roll out.
-   The downscaler logs `loaded workload definitions` with the registered resources.
+4. Add its name to `includedResources` and roll out.
+   The downscaler logs `registered downscale resources` with the resources it uses,
+   and sets the DownscaleResource's `Valid` condition.
 
 Anything that cannot be expressed this way still needs a scaler in code, as the built-in types above do.

@@ -10,7 +10,7 @@ Run the commands from the repository root, in order.
 - [1.
   CI checks, locally](#1-ci-checks-locally)
 - [2.
-  Operators and the test environment](#2-operators-and-the-test-environment)
+  Operators and the test namespace](#2-operators-and-the-test-namespace)
 - [3.
   Run the downscaler](#3-run-the-downscaler)
 - [4.
@@ -58,7 +58,7 @@ go build ./... && go vet ./... && go test ./...
 CHART=deployments/chart
 helm lint --strict "$CHART"
 helm lint --strict "$CHART" --values "$CHART/ci/all-features-values.yaml"
-helm lint --strict "$CHART" --values "$CHART/examples/operator-workload-definitions.yaml" \
+helm lint --strict "$CHART" --values "$CHART/examples/downscale-resources.yaml" \
   --set 'includedResources={deployments,rabbitmqclusters,elasticsearches,redisreplications,redissentinels}'
 helm unittest "$CHART"
 ```
@@ -105,7 +105,7 @@ unset GNUPGHOME
 actionlint
 ```
 
-## 2. Operators and the test environment
+## 2. Operators and the test namespace
 
 This is laid out as it would be in a real cluster: each operator runs in its
 own namespace, and the sample workloads run in a namespace of their own,
@@ -124,12 +124,12 @@ The downscaler is limited to
 | `downscaler-e2e`   | the sample workloads: one of each kind the operators manage, plus plain Deployments |
 | `downscaler`       | the downscaler itself, when run in the cluster (3b)                                 |
 
-RabbitMQ, Elasticsearch and Redis are scaled through the example definitions in
-[`../chart/examples/operator-workload-definitions.yaml`](../chart/examples/operator-workload-definitions.yaml).
+RabbitMQ, Elasticsearch and Redis are scaled through the example DownscaleResources in
+[`../chart/examples/downscale-resources.yaml`](../chart/examples/downscale-resources.yaml).
 Postgres and MongoDB are built into the downscaler, so they check that built-in
-scaling still works next to the definitions.
+scaling still works next to the DownscaleResources.
 
-### 2.1 The test environment namespace
+### 2.1 The test namespace
 
 Create it first.
 The MongoDB Community operator is configured to watch it, and
@@ -181,11 +181,11 @@ kubectl -n mongodb-operator rollout status deploy/mongodb-kubernetes-operator
 
 Create the sample workloads, sized to fit on a laptop.
 They are in
-[`test/e2e/testdata/environment.yaml`](../../test/e2e/testdata/environment.yaml),
+[`test/e2e/testdata/namespace.yaml`](../../test/e2e/testdata/namespace.yaml),
 which the end-to-end tests use too:
 
 ```bash
-kubectl apply -n downscaler-e2e -f test/e2e/testdata/environment.yaml
+kubectl apply -n downscaler-e2e -f test/e2e/testdata/namespace.yaml
 ```
 
 Wait until everything is running (Elasticsearch takes a few minutes).
@@ -218,19 +218,16 @@ RESOURCES=deployments,statefulsets,cnpgclusters,mongodbcommunities,rabbitmqclust
 ### 3a. From source, against the cluster
 
 As in the upstream [developing guide](../../website/content/contributing/0%20-%20developing/0%20-%20Downscaler.mdx).
-The chart renders the definitions file, so it matches what an install loads:
+Apply the CRD and the example DownscaleResources, as the chart would, then run the downscaler:
 
 ```bash
-DEFS=$(mktemp)
+kubectl apply --server-side -f deployments/chart/crds
 helm template gkd deployments/chart \
-  -f deployments/chart/examples/operator-workload-definitions.yaml \
-  --set "includedResources={${RESOURCES}}" \
-  --show-only templates/workloaddefinitionsconfigmap.yaml |
-  kubectl create --dry-run=client -f - -o jsonpath='{.data.workload-definitions\.yaml}' > "$DEFS"
-cat "$DEFS"
+  -f deployments/chart/examples/downscale-resources.yaml \
+  --show-only templates/downscaleresources.yaml | kubectl apply -f -
 
 go run ./cmd/kubedownscaler -k ~/.kube/config --debug --interval=10s \
-  --namespace=downscaler-e2e --include-resources="$RESOURCES" --workload-definitions-file="$DEFS"
+  --namespace=downscaler-e2e --include-resources="$RESOURCES"
 ```
 
 Leave it running and use a second shell for section 4.
@@ -238,16 +235,20 @@ Leave it running and use a second shell for section 4.
 ### 3b. In the cluster, from the chart
 
 Build the image, then install the chart from this checkout.
+`--load` puts the image in your local Docker, built for your machine's own architecture.
 Docker Desktop's
 cluster pulls images straight from the local Docker image store, so no registry
 is needed: the chart only has to use the exact name the image was built with.
 
 ```bash
 TAG=dev-$(git rev-parse --short HEAD)-$(date +%s)
-docker build -f build/kubedownscaler/Dockerfile -t gokubedownscaler:$TAG .
+docker buildx build --load -f build/kubedownscaler/Dockerfile -t gokubedownscaler:$TAG .
+
+# Helm installs CRDs only on the first install, so apply them for an upgrade too.
+kubectl apply --server-side -f deployments/chart/crds
 
 helm upgrade --install gkd deployments/chart -n downscaler --create-namespace \
-  -f deployments/chart/examples/operator-workload-definitions.yaml \
+  -f deployments/chart/examples/downscale-resources.yaml \
   --set "includedResources={${RESOURCES}}" \
   --set 'constrainedNamespaces={downscaler-e2e}' \
   --set image.repository=gokubedownscaler --set image.tag=$TAG \
@@ -293,19 +294,19 @@ Later runs take about 8 minutes.
 The tests are the same in both profiles.
 Only the number of copies of each service changes:
 
-| Service                                    | `single` (default) | `ha`                                 |
-| ------------------------------------------ | ------------------ | ------------------------------------ |
-| RabbitMQ (`rabbit`)                        | 1 node, 512Mi      | 3 nodes, 384Mi each                  |
-| Elasticsearch (`search`)                   | 1 node, 2Gi        | 3 nodes, 1Gi each                    |
-| Redis replication (`redis-replication`)    | 2 pods (1 master, 1 replica) | 3 pods (1 master, 2 replicas) |
-| Redis Sentinel (`redis-sentinel`)          | 3 sentinels        | 3 sentinels                          |
-| Postgres (`pg`)                            | 1 instance         | 3 instances (1 primary, 2 standbys)  |
-| MongoDB (`mongo`)                          | 1 member           | 3 members (a replica set)            |
-| Deployments (`web`, `web-excluded`)        | 2 and 1 replicas   | 2 and 1 replicas                     |
+| Service                                 | `single` (default)           | `ha`                                |
+| --------------------------------------- | ---------------------------- | ----------------------------------- |
+| RabbitMQ (`rabbit`)                     | 1 node, 512Mi                | 3 nodes, 384Mi each                 |
+| Elasticsearch (`search`)                | 1 node, 2Gi                  | 3 nodes, 1Gi each                   |
+| Redis replication (`redis-replication`) | 2 pods (1 master, 1 replica) | 3 pods (1 master, 2 replicas)       |
+| Redis Sentinel (`redis-sentinel`)       | 3 sentinels                  | 3 sentinels                         |
+| Postgres (`pg`)                         | 1 instance                   | 3 instances (1 primary, 2 standbys) |
+| MongoDB (`mongo`)                       | 1 member                     | 3 members (a replica set)           |
+| Deployments (`web`, `web-excluded`)     | 2 and 1 replicas             | 2 and 1 replicas                    |
 
 The sample workloads for each profile are in
-[`test/e2e/testdata/environment.yaml`](../../test/e2e/testdata/environment.yaml) and
-[`test/e2e/testdata/environment-ha.yaml`](../../test/e2e/testdata/environment-ha.yaml).
+[`test/e2e/testdata/namespace.yaml`](../../test/e2e/testdata/namespace.yaml) and
+[`test/e2e/testdata/namespace-ha.yaml`](../../test/e2e/testdata/namespace-ha.yaml).
 
 Use `single` for a quick check of a change.
 Use `ha` before a release, or after any change to how a service with several
@@ -334,13 +335,14 @@ needs at least 8 GB given to Docker Desktop
 
 #### Settings
 
-| Variable              | Effect                                                                                                    |
-| --------------------- | --------------------------------------------------------------------------------------------------------- |
-| `E2E_PROFILE`         | `single` (default) or `ha`, see above                                                                     |
-| `E2E_SKIP_SETUP=1`    | reuse what the last run installed and go straight to the tests; refused if the profile has changed        |
-| `E2E_TEARDOWN=1`      | remove everything the run installed when it finishes                                                      |
-| `E2E_DOWNSCALER_LOGS` | also show the downscaler's own log: `info` for scale actions, warnings and errors, `debug` for every line |
-| `E2E_LOG_FILE`        | where to write the copy of the output (default `test/e2e/e2e.log`)                                        |
+| Variable                | Effect                                                                                                                                                                                                                              |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E2E_PROFILE`           | `single` (default) or `ha`, see above                                                                                                                                                                                               |
+| `E2E_SKIP_SETUP=1`      | reuse what the last run installed and go straight to the tests; refused if the profile has changed                                                                                                                                  |
+| `E2E_TEARDOWN=1`        | remove everything the run installed when it finishes                                                                                                                                                                                |
+| `E2E_IMAGE_BUILD=local` | build the downscaler on your machine, reusing its Go build cache, instead of with the release Dockerfile: much faster for repeat runs. Leave it unset in CI, where the e2e run is the only check of the Dockerfile before a release |
+| `E2E_DOWNSCALER_LOGS`   | also show the downscaler's own log: `info` for scale actions, warnings and errors, `debug` for every line                                                                                                                           |
+| `E2E_LOG_FILE`          | where to write the copy of the output (default `test/e2e/e2e.log`)                                                                                                                                                                  |
 
 For example, to rerun only the tests against a cluster that is already set up,
 with the downscaler's scale actions shown:
@@ -403,8 +405,8 @@ A snapshot of everything the tests look at:
 snap() {
   kubectl -n downscaler-e2e get rabbitmqcluster rabbit -o jsonpath='{"rabbit replicas="}{.spec.replicas}{" original="}{.metadata.annotations.downscaler/original-replicas}{"\n"}'
   kubectl -n downscaler-e2e get elasticsearch search -o jsonpath='{"search paused="}{.metadata.annotations.eck\.k8s\.elastic\.co/pause-orchestration}{"\n"}'
-  kubectl -n downscaler-e2e get redisreplication redis-replication -o jsonpath='{"replication clusterSize="}{.spec.clusterSize}{" original="}{.metadata.annotations.downscaler/original-replicas}{"\n"}'
-  kubectl -n downscaler-e2e get redissentinel redis-sentinel -o jsonpath='{"sentinel clusterSize="}{.spec.clusterSize}{" original="}{.metadata.annotations.downscaler/original-replicas}{"\n"}'
+  kubectl -n downscaler-e2e get redisreplication redis-replication -o jsonpath='{"replication paused="}{.metadata.annotations.redisreplication\.opstreelabs\.in/skip-reconcile}{" clusterSize="}{.spec.clusterSize}{"\n"}'
+  kubectl -n downscaler-e2e get redissentinel redis-sentinel -o jsonpath='{"sentinel paused="}{.metadata.annotations.redissentinel\.opstreelabs\.in/skip-reconcile}{" clusterSize="}{.spec.clusterSize}{"\n"}'
   kubectl -n downscaler-e2e get cluster.postgresql.cnpg.io pg -o jsonpath='{"pg hibernation="}{.metadata.annotations.cnpg\.io/hibernation}{"\n"}'
   kubectl -n downscaler-e2e get mongodbcommunity mongo -o jsonpath='{"mongo members="}{.spec.members}{" original="}{.metadata.annotations.downscaler/original-replicas}{" phase="}{.status.phase}{"\n"}'
   kubectl -n downscaler-e2e get statefulset,deployment -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas,ORIGINAL:.metadata.annotations.downscaler/original-replicas,GENERATION:.metadata.generation
@@ -438,18 +440,20 @@ POD=$(kubectl -n downscaler get pod -l app.kubernetes.io/instance=gkd -o jsonpat
 kubectl get --raw "/api/v1/namespaces/downscaler/pods/$POD:8080/proxy/healthz"
 kubectl get --raw "/api/v1/namespaces/downscaler/pods/$POD:8080/proxy/readyz"
 kubectl get --raw "/api/v1/namespaces/downscaler/pods/$POD:8080/proxy/metrics" | grep kubedownscaler_cycle_executions_total
-kubectl -n downscaler logs "$POD" | grep 'loaded workload definitions'
+kubectl -n downscaler logs "$POD" | grep 'registered downscale resources'
+kubectl get downscaleresources
 kubectl -n downscaler logs "$POD" | grep -ic forbidden
 ```
 
-The `loaded workload definitions` line lists `rabbitmqclusters`,
-`elasticsearches`, `redisreplications` and `redissentinels`.
+The `registered downscale resources` line lists `rabbitmqclusters`,
+`elasticsearches`, `redisreplications` and `redissentinels`, and
+`kubectl get downscaleresources` shows each one as `Valid` `True`.
 The last command
 prints `0`.
 
-### 4.3 The whole environment
+### 4.3 The whole namespace
 
-The environment's Namespace carries the window, so everything in it is scaled together.
+The Namespace carries the window, so everything in it is scaled together.
 
 Downscale:
 
@@ -462,8 +466,8 @@ sleep 30; snap
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rabbit`            | `spec.replicas` 0, original 1; StatefulSet `rabbit-server` 0 through the operator                                                                                             |
 | `search`            | `eck.k8s.elastic.co/pause-orchestration` `true`; StatefulSet `search-es-default` 0, scaled as a child since pausing leaves the pods running, with its original replicas saved |
-| `redis-replication` | `spec.clusterSize` 0, original 2; StatefulSet `redis-replication` 0 through the operator                                                                                      |
-| `redis-sentinel`    | `spec.clusterSize` 1 (the CRD minimum), original 3; StatefulSet `redis-sentinel-sentinel` 0 as a child, original saved                                                        |
+| `redis-replication` | `redisreplication.opstreelabs.in/skip-reconcile` `true`, `spec.clusterSize` unchanged; StatefulSet `redis-replication` 0 as a child, original saved                           |
+| `redis-sentinel`    | `redissentinel.opstreelabs.in/skip-reconcile` `true`, `spec.clusterSize` unchanged; StatefulSet `redis-sentinel-sentinel` 0 as a child, original saved                        |
 | `pg` (built in)     | `cnpg.io/hibernation` `on`; the `pg-1` pod is gone, its volume kept                                                                                                           |
 | `mongo` (built in)  | `spec.members` 0, original 1; StatefulSet `mongo` 0 as a child, original saved                                                                                                |
 | `web`               | replicas 0, original 2                                                                                                                                                        |
@@ -513,15 +517,15 @@ The Go suite runs all five at
 the same time; by hand, run them together or one at a time.
 
 Note the `GENERATION` of `web` and `web-excluded` in `snap` first: neither may
-change during this section, which shows nothing reached the environment level.
+change during this section, which shows nothing reached the namespace level.
 
-| Operator      | Resources                                                            | Expected down                                                | Expected up                               |
-| ------------- | -------------------------------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------- |
-| RabbitMQ      | `rabbitmqcluster/rabbit`                                             | replicas 0, StatefulSet `rabbit-server` 0                    | replicas 1                                |
-| Elasticsearch | `elasticsearch/search`                                               | paused `true`, StatefulSet `search-es-default` 0             | paused `false`, StatefulSet restored      |
-| Redis         | `redisreplication/redis-replication`, `redissentinel/redis-sentinel` | clusterSize 0 and 1, StatefulSet `redis-sentinel-sentinel` 0 | clusterSize 2 and 3, StatefulSet restored |
-| Postgres      | `cluster.postgresql.cnpg.io/pg`                                      | hibernation `on`, no `pg` pods                               | hibernation `off`                         |
-| MongoDB       | `mongodbcommunity/mongo`                                             | members 0, StatefulSet `mongo` 0                             | members 1, StatefulSet restored           |
+| Operator      | Resources                                                            | Expected down                                    | Expected up                                |
+| ------------- | -------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------ |
+| RabbitMQ      | `rabbitmqcluster/rabbit`                                             | replicas 0, StatefulSet `rabbit-server` 0        | replicas 1                                 |
+| Elasticsearch | `elasticsearch/search`                                               | paused `true`, StatefulSet `search-es-default` 0 | paused `false`, StatefulSet restored       |
+| Redis         | `redisreplication/redis-replication`, `redissentinel/redis-sentinel` | paused `true`, both StatefulSets 0               | paused `false`, both StatefulSets restored |
+| Postgres      | `cluster.postgresql.cnpg.io/pg`                                      | hibernation `on`, no `pg` pods                   | hibernation `off`                          |
+| MongoDB       | `mongodbcommunity/mongo`                                             | members 0, StatefulSet `mongo` 0                 | members 1, StatefulSet restored            |
 
 For each, downscale, check, upscale, check, then remove the override.
 For
@@ -543,8 +547,8 @@ A force window can be an absolute time span.
 Once it has ended it counts as
 unset, so whatever is below it applies again.
 
-An expired workload window yields to the environment. `web` carries a
-`force-uptime` window that ended in 2020; the environment is forced down, so
+An expired workload window yields to the namespace. `web` carries a
+`force-uptime` window that ended in 2020; the namespace is forced down, so
 `web` scales down:
 
 ```bash
@@ -559,8 +563,8 @@ kubectl -n downscaler-e2e annotate deployment/web downscaler/force-uptime-
 
 `web` goes to 0, then back to 2.
 
-An expired environment window hands back to the schedule.
-The environment's
+An expired namespace window hands back to the schedule.
+The namespace's
 schedule is `always` up, with a forced downtime for the next 90 seconds: `web`
 goes down during the window and comes back on its own after it ends.
 Build the

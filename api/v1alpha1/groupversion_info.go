@@ -27,7 +27,10 @@ var (
 
 // addKnownTypes adds the types of this group-version to the given scheme.
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &DownscalePolicy{}, &DownscalePolicyList{})
+	scheme.AddKnownTypes(GroupVersion,
+		&DownscalePolicy{}, &DownscalePolicyList{},
+		&DownscaleResource{}, &DownscaleResourceList{},
+	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 
 	return nil

@@ -1,0 +1,24 @@
+# Lets a downscaler scale the custom resources of the example DownscaleResources
+# (deployments/chart/examples/downscale-resources.yaml) when they are applied
+# outside the chart. The chart's <release>-custom-resources ClusterRole picks up
+# these rules through the aggregate-to-downscaler label.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: example-downscale-resources
+  labels:
+    kube-downscaler.io/aggregate-to-downscaler: "true"
+rules:
+  - apiGroups: [rabbitmq.com]
+    resources: [rabbitmqclusters]
+    verbs: [get, list, update]
+  - apiGroups: [elasticsearch.k8s.elastic.co]
+    resources: [elasticsearches]
+    verbs: [get, list, update]
+  - apiGroups: [redis.redis.opstreelabs.in]
+    resources: [redisreplications, redissentinels]
+    verbs: [get, list, update]
+  # the StatefulSets the Elasticsearch and Redis operators leave running
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, list, update]

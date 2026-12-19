@@ -146,29 +146,33 @@ func operatorCases() []operatorCase {
 			wantChildren: []string{"es-master"},
 		},
 		{
-			name: "redis replication park", resource: "redisreplications", obj: redisFixture("RedisReplication"), down: zero,
-			value: specInt("clusterSize"), wantParked: int64(0), wantDownUpdate: true,
-			wantFrom: values.AbsoluteReplicas(3), wantTo: zero,
+			// The operator's skip-reconcile switch pauses it, so it can't resize the StatefulSet back
+			// from clusterSize while the downscaler scales that StatefulSet to 0 as a child.
+			// clusterSize itself is never changed.
+			name: "redis replication pause and resume", resource: "redisreplications",
+			obj: redisFixture("RedisReplication"), down: zero,
+			value: annotation("redisreplication.opstreelabs.in/skip-reconcile"), wantParked: "true", wantDownUpdate: true,
+			wantFrom: values.BooleanReplicas(false), wantTo: values.BooleanReplicas(true),
 			wantCPU: 3 * 0.1, wantMemory: 3 * 256 * mebibyte,
-			wantOriginal: "3", wantWoken: int64(3),
+			wantOriginal: "false", wantWoken: "false",
+			wantChildren: []string{"replication-owned"},
 		},
 		{
-			// The CRD forbids clusterSize 0, so the CR stops at 1 and the child StatefulSet carries the park.
-			// The CR saves 2 pods; the last pod is saved (and counted) by the child StatefulSet.
-			// The repeated park and the wake prove a parked sentinel is not re-parked and wakes to 3, not 1.
-			name: "redis sentinel floors at 1 and parks through its child", resource: "redissentinels",
+			// Same as RedisReplication. The CRD forbids clusterSize 0, which no longer matters
+			// because clusterSize is left alone.
+			name: "redis sentinel pause and resume", resource: "redissentinels",
 			obj: redisFixture("RedisSentinel"), down: zero,
-			value: specInt("clusterSize"), wantParked: int64(1), wantDownUpdate: true,
-			wantFrom: values.AbsoluteReplicas(3), wantTo: values.AbsoluteReplicas(1),
-			wantCPU: 2 * 0.1, wantMemory: 2 * 256 * mebibyte,
-			wantOriginal: "3", wantWoken: int64(3),
+			value: annotation("redissentinel.opstreelabs.in/skip-reconcile"), wantParked: "true", wantDownUpdate: true,
+			wantFrom: values.BooleanReplicas(false), wantTo: values.BooleanReplicas(true),
+			wantCPU: 3 * 0.1, wantMemory: 3 * 256 * mebibyte,
+			wantOriginal: "false", wantWoken: "false",
 			wantChildren: []string{"sentinel-owned"},
 		},
 	}
 }
 
 // TestDefinedOperators runs a downscale, a repeated downscale and an upscale for every operator
-// shipped in the chart's example workloadDefinitions.
+// shipped in the chart's example DownscaleResources.
 func TestDefinedOperators(t *testing.T) {
 	t.Parallel()
 

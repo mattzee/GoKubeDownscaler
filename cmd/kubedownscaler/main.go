@@ -50,11 +50,6 @@ func main() {
 		"envScope", fmt.Sprintf("%+v", scopeEnv),
 	)
 
-	if err := scalable.InitDefinitions(config.WorkloadDefinitionsFile, config.IncludeResources); err != nil {
-		slog.Error("invalid workload definitions", "error", err)
-		os.Exit(1)
-	}
-
 	slog.Debug("getting client for kubernetes")
 
 	client, err := kubernetes.NewClient(config.Kubeconfig, config.DryRun, config.Qps, config.Burst, config.Timeout)
@@ -240,22 +235,29 @@ func startScanning(
 		currentNamespaceToMetrics, err := runCycle(
 			client, ctx, scopeDefault, scopeCli, scopeEnv, config, downscalerMetrics, previousNamespacesToMetrics,
 		)
-		if err != nil {
-			if ctx.Err() != nil {
-				slog.Info("stopped scanning", "reason", context.Cause(ctx))
+		switch {
+		case err != nil && ctx.Err() != nil:
+			slog.Info("stopped scanning", "reason", context.Cause(ctx))
+			return nil
+		case err != nil && config.Once:
+			return err
+		case err != nil:
+			// A failed cycle is retried at the next interval instead of ending the
+			// process: the cause is often outside the downscaler and clears on its own,
+			// such as a constrained namespace being deleted and recreated, which also
+			// deletes and later restores the Role the downscaler lists it with.
+			// The cycle does not count as completed, so the liveness probe reports
+			// stale if no cycle succeeds within the stale threshold.
+			slog.Error("scan cycle failed, retrying at the next interval", "error", err, "interval", config.Interval.String())
+		default:
+			tracker.CycleCompleted()
+
+			previousNamespacesToMetrics = currentNamespaceToMetrics
+
+			if config.Once {
+				slog.Debug("once is set to true, exiting")
 				return nil
 			}
-
-			return err
-		}
-
-		tracker.CycleCompleted()
-
-		previousNamespacesToMetrics = currentNamespaceToMetrics
-
-		if config.Once {
-			slog.Debug("once is set to true, exiting")
-			return nil
 		}
 
 		slog.Debug("waiting until next scan", "interval", config.Interval.String())
@@ -284,6 +286,12 @@ func runCycle(
 	defer span.End()
 
 	currentNamespaceToMetrics := newNamespaceToMetrics(config)
+
+	// A DownscaleResource can be added or changed at any time, so they are read
+	// before each scan. If that fails, the ones read before stay in use.
+	if err := client.RefreshDownscaleResources(config.IncludeResources, true, ctx); err != nil {
+		slog.Error("failed to refresh downscale resources, keeping the ones read before", "error", err)
+	}
 
 	workloads, err := client.GetWorkloads(config.IncludeNamespaces, config.IncludeResources, ctx)
 	if err != nil {

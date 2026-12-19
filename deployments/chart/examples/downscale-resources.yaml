@@ -1,0 +1,73 @@
+# DownscaleResources for common data-tier operators. CNPG clusters and
+# MongoDBCommunity are built in, so they need none. The chart creates none by
+# default. Add this file with `-f` (or copy the entries you need), then list the
+# resources you want scaled in includedResources, e.g.
+# `includedResources: [deployments, elasticsearches]`. DownscaleResources that
+# aren't in includedResources are created but never scaled.
+downscaleResources:
+  rabbitmqclusters:
+    group: rabbitmq.com
+    version: v1beta1
+    kind: RabbitmqCluster
+    replicas:
+      path: spec.replicas
+    savings:
+      requestsPath: spec.resources.requests
+  elasticsearches:
+    group: elasticsearch.k8s.elastic.co
+    version: v1
+    kind: Elasticsearch
+    # Pausing orchestration leaves the node pods running, so the node-set
+    # StatefulSets are scaled as children.
+    suspend:   # when scaling down, ECK stops managing the cluster
+      setAnnotations:
+        eck.k8s.elastic.co/pause-orchestration: "true"
+    resume:    # when scaling up, ECK manages the cluster again
+      setAnnotations:
+        eck.k8s.elastic.co/pause-orchestration: "false"
+    children:
+      - kind: StatefulSet
+        match: labelEqualsName
+        label: elasticsearch.k8s.elastic.co/cluster-name
+    savings:
+      groupsPath: spec.nodeSets
+      countPath: count
+      containersPath: podTemplate.spec.containers
+  # Both Redis kinds are paused with the operator's skip-reconcile switch and
+  # their StatefulSet is scaled to 0 as a child. Changing clusterSize instead
+  # lets the operator act while the downscaler does: it resizes the
+  # StatefulSet back from clusterSize, and with no pods it clears its record of
+  # the master. The key is all lowercase, as the operator checks it; its docs
+  # spell it redisSentinel/redisReplication, which the operator ignores.
+  redisreplications:
+    group: redis.redis.opstreelabs.in
+    version: v1beta2
+    kind: RedisReplication
+    suspend:   # when scaling down, the operator stops managing Redis
+      setAnnotations:
+        redisreplication.opstreelabs.in/skip-reconcile: "true"
+    resume:    # when scaling up, the operator manages Redis again
+      setAnnotations:
+        redisreplication.opstreelabs.in/skip-reconcile: "false"
+    children:
+      - kind: StatefulSet
+        match: ownerReference
+    savings:
+      countPath: spec.clusterSize
+      requestsPath: spec.kubernetesConfig.resources.requests
+  redissentinels:
+    group: redis.redis.opstreelabs.in
+    version: v1beta2
+    kind: RedisSentinel
+    suspend:   # when scaling down, the operator stops managing the sentinels
+      setAnnotations:
+        redissentinel.opstreelabs.in/skip-reconcile: "true"
+    resume:    # when scaling up, the operator manages the sentinels again
+      setAnnotations:
+        redissentinel.opstreelabs.in/skip-reconcile: "false"
+    children:
+      - kind: StatefulSet
+        match: ownerReference
+    savings:
+      countPath: spec.clusterSize
+      requestsPath: spec.kubernetesConfig.resources.requests

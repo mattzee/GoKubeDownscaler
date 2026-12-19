@@ -12,6 +12,15 @@ rules:
 {{- if .Values.downscalePolicy.enabled }}
 {{ include "go-kube-downscaler.webhookController.downscalePolicy.permissions" . }}
 {{- end }}
+# the webhook reads DownscaleResources to handle the same resources as the downscaler
+- apiGroups:
+    - kube-downscaler.io
+  resources:
+    - downscaleresources
+  verbs:
+    - get
+    - list
+    - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -12,7 +12,15 @@
 //	E2E_PROFILE=single|ha     one copy of each service (default), or three;
 //	                          see profile_test.go
 //	E2E_SKIP_SETUP=1          reuse what a previous run installed
+//	E2E_SETUP_ONLY=operators  install the operators, check they are ready, and
+//	                          stop without running any test, for other tools
+//	                          that need the same operators on the cluster
 //	E2E_TEARDOWN=1            remove everything the run installed afterwards
+//	E2E_IMAGE_BUILD=local     build the downscaler on this machine, with its Go
+//	                          build cache, and wrap it in a minimal image: much
+//	                          faster for repeat local runs. The default builds
+//	                          the release Dockerfile, which nothing else checks
+//	                          before a release, so CI keeps the default
 //	E2E_DOWNSCALER_LOGS=info  stream the downscaler's logs while the tests run:
 //	                          "info" for scale actions, warnings and errors,
 //	                          "debug" for every line
@@ -40,6 +48,7 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -48,7 +57,7 @@ import (
 )
 
 const (
-	envNamespace        = "downscaler-e2e"
+	testNamespace       = "downscaler-e2e"
 	downscalerNamespace = "downscaler"
 	release             = "gkd"
 	deploymentName      = "gkd-go-kube-downscaler"
@@ -112,14 +121,40 @@ func run(m *testing.M) int {
 		return 1
 	}
 
-	progress("profile %s (testdata/%s)", active.name, active.envFile)
+	if only := os.Getenv("E2E_SETUP_ONLY"); only != "" {
+		if only != "operators" {
+			fmt.Fprintf(os.Stderr, "e2e: E2E_SETUP_ONLY=%q is not supported; use operators\n", only)
+			return 1
+		}
 
-	if os.Getenv("E2E_SKIP_SETUP") != "1" {
-		if err := setUp(context.Background()); err != nil {
+		if err := setUp(context.Background(), true); err != nil {
 			fmt.Fprintln(os.Stderr, "e2e setup:", err)
 			return 1
 		}
-	} else if err := checkSkippedSetup(context.Background()); err != nil {
+
+		return 0
+	}
+
+	progress("profile %s (testdata/%s)", active.name, active.namespaceFile)
+
+	if os.Getenv("E2E_SKIP_SETUP") != "1" {
+		if err := setUp(context.Background(), false); err != nil {
+			fmt.Fprintln(os.Stderr, "e2e setup:", err)
+			return 1
+		}
+	} else if err := firstError(
+		checkSkippedSetup(context.Background()),
+		applyServices(context.Background()),
+		checkDownscalerAccess(context.Background()),
+	); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 1
+	}
+
+	closeDownscalerLog := keepDownscalerLog()
+	defer closeDownscalerLog()
+
+	if err := recordRestartBaseline(context.Background()); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e:", err)
 		return 1
 	}
@@ -141,6 +176,8 @@ func run(m *testing.M) int {
 }
 
 var errNotLocal = errors.New("refusing to run against a context that is not a local cluster")
+
+var errUnsupportedSetting = errors.New("unsupported setting")
 
 // connect builds clients for the current kubeconfig context, after checking it
 // is a local cluster.
@@ -175,48 +212,56 @@ func connect() (*cluster, error) {
 }
 
 // setUp installs cert-manager, the five operators, the sample workloads and the
-// downscaler built from this checkout. Every step can be repeated.
-func setUp(ctx context.Context) error {
-	steps := []struct {
-		name string
-		run  func() error
+// downscaler built from this checkout. With operatorsOnly it installs only the
+// operators and checks they are ready. Every step can be repeated.
+func setUp(ctx context.Context, operatorsOnly bool) error {
+	all := []struct {
+		name     string
+		operator bool // part of an operators-only setup
+		run      func() error
 	}{
-		{"helm repositories", helmRepos},
-		{"cert-manager", func() error {
+		{"helm repositories", true, helmRepos},
+		{"cert-manager", false, func() error {
 			return helmInstall("cert-manager", "jetstack/cert-manager", certManagerVersion, "cert-manager",
 				"--set", "crds.enabled=true", "--wait")
 		}},
-		{"data namespace", func() error { return prepareNamespace(ctx) }},
-		{"RabbitMQ operator", func() error {
+		{"data namespace", true, func() error { return prepareNamespace(ctx) }},
+		{"RabbitMQ operator", true, func() error {
 			return kubectl("apply", "-f",
 				"https://github.com/rabbitmq/cluster-operator/releases/download/"+rabbitmqVersion+"/cluster-operator.yml")
 		}},
-		{"ECK operator", func() error {
+		{"ECK operator", true, func() error {
 			return helmInstall("elastic-operator", "elastic/eck-operator", eckVersion, "elastic-system", "--wait")
 		}},
-		{"Redis operator", func() error {
+		{"Redis operator", true, func() error {
 			return helmInstall("redis-operator", "ot-helm/redis-operator", redisVersion, "redis-operator", "--wait")
 		}},
-		{"CloudNativePG operator", func() error {
+		{"CloudNativePG operator", true, func() error {
 			return helmInstall("cnpg", "cnpg/cloudnative-pg", cnpgVersion, "cnpg-system", "--wait")
 		}},
-		{"MongoDB Community operator", func() error {
+		{"MongoDB Community operator", true, func() error {
 			return helmInstall("community-operator", "mongodb/community-operator", mongodbVersion, "mongodb-operator",
-				"--set", "operator.watchNamespace="+envNamespace, "--set", "database.namespace="+envNamespace, "--wait")
+				// Every namespace, so other tools sharing the cluster can run MongoDB
+				// in their own namespaces. They bring their own database service account.
+				"--set", "operator.watchNamespace=*", "--set", "database.namespace="+testNamespace, "--wait")
 		}},
-		{"operators ready", func() error {
+		{"operators ready", true, func() error {
 			return firstError(
 				kubectl("-n", "rabbitmq-system", "rollout", "status", "deploy/rabbitmq-cluster-operator", "--timeout=5m"),
 				kubectl("-n", "elastic-system", "rollout", "status", "statefulset/elastic-operator", "--timeout=5m"),
 			)
 		}},
-		{"sample workloads", func() error {
-			return firstError(
-				clearForceAnnotations(ctx),
-				kubectl("apply", "-n", envNamespace, "-f", filepath.Join(repoRoot, "test", "e2e", "testdata", active.envFile)),
-			)
-		}},
-		{"downscaler", deployDownscaler},
+		{"sample workloads", false, func() error { return applyServices(ctx) }},
+		{"downscaler", false, deployDownscaler},
+		{"downscaler access", false, func() error { return checkDownscalerAccess(ctx) }},
+	}
+
+	steps := all[:0:0]
+
+	for _, step := range all {
+		if step.operator || !operatorsOnly {
+			steps = append(steps, step)
+		}
 	}
 
 	setupStart := time.Now()
@@ -239,6 +284,16 @@ func setUp(ctx context.Context) error {
 	return nil
 }
 
+// applyServices clears what earlier runs left behind, then applies the
+// profile's services file, which puts every setting in it back.
+func applyServices(ctx context.Context) error {
+	if err := clearLeftovers(ctx); err != nil {
+		return err
+	}
+
+	return kubectl("apply", "-n", testNamespace, "-f", filepath.Join(repoRoot, "test", "e2e", "testdata", active.namespaceFile))
+}
+
 // progress prints a timestamped line to stderr, which go test shows as it happens.
 func progress(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "%s e2e: %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
@@ -249,15 +304,16 @@ func since(start time.Time) time.Duration {
 	return time.Since(start).Round(time.Second)
 }
 
-// deployDownscaler builds the controller image into the local Docker image
-// store, which Docker Desktop's cluster pulls from directly, and installs the
-// chart from this checkout with the example workload definitions.
+// deployDownscaler builds the controller image with Buildx, as the release
+// workflow does unless E2E_IMAGE_BUILD=local, and loads it into the local
+// Docker image store, which Docker Desktop's cluster pulls from directly. The image is for this machine's own
+// architecture. It then applies the example DownscaleResources and installs the
+// chart from this checkout.
 func deployDownscaler() error {
 	tag := fmt.Sprintf("e2e-%d", time.Now().Unix())
 	image := "gokubedownscaler"
 
-	if err := command("docker", "build", "--progress=plain", "-f", filepath.Join(repoRoot, "build", "kubedownscaler", "Dockerfile"),
-		"-t", image+":"+tag, repoRoot); err != nil {
+	if err := buildImage(image + ":" + tag); err != nil {
 		return err
 	}
 
@@ -268,23 +324,130 @@ func deployDownscaler() error {
 		}
 	}
 
-	return helm("upgrade", "--install", release, filepath.Join(repoRoot, "deployments", "chart"),
+	// Helm installs the chart's CRDs only on the first install, never on an
+	// upgrade, so apply them first: an existing release still gets the current ones.
+	if err := kubectl("apply", "--server-side", "-f", filepath.Join(repoRoot, "deployments", "chart", "crds")); err != nil {
+		return err
+	}
+
+	if err := applyDownscaleResources(); err != nil {
+		return err
+	}
+
+	err := helm("upgrade", "--install", release, filepath.Join(repoRoot, "deployments", "chart"),
 		"-n", downscalerNamespace, "--create-namespace",
-		"-f", filepath.Join(repoRoot, "deployments", "chart", "examples", "operator-workload-definitions.yaml"),
 		"--set", "includedResources={"+strings.Join(resources, ",")+"}",
-		"--set", "constrainedNamespaces={"+envNamespace+"}",
+		"--set", "constrainedNamespaces={"+testNamespace+"}",
 		"--set", "image.repository="+image, "--set", "image.tag="+tag,
 		// No grace period: the workloads are only minutes old when the tests
 		// force downtime, and the default 15 minutes would hold every one back.
 		"--set", "extraArguments={--interval="+scanInterval.String()+",--debug,--grace-period=0}",
 		"--wait", "--timeout=5m")
+	if err != nil {
+		return err
+	}
+
+	return waitForCustomResourceAccess()
+}
+
+// applyDownscaleResources applies the chart's example DownscaleResources and the
+// ClusterRole that lets the downscaler scale their custom resources. They are
+// cluster-wide, so another downscaler in the cluster may use them as well:
+// applying them with kubectl instead of through the chart lets several installs
+// share them, in any order. This is the "created outside the chart" path.
+func applyDownscaleResources() error {
+	chart := filepath.Join(repoRoot, "deployments", "chart")
+
+	render := exec.Command("helm", "template", "examples", chart,
+		"--show-only", "templates/downscaleresources.yaml",
+		"-f", filepath.Join(chart, "examples", "downscale-resources.yaml"))
+
+	manifests, err := render.Output()
+	if err != nil {
+		return fmt.Errorf("render the example downscale resources: %w", err)
+	}
+
+	apply := exec.Command("kubectl", "--context", k8s.context, "apply", "--server-side",
+		"--field-manager=gokubedownscaler-e2e", "-f", "-")
+	apply.Stdin = bytes.NewReader(manifests)
+
+	if err := runCommand(apply); err != nil {
+		return err
+	}
+
+	return kubectl("apply", "--server-side", "--field-manager=gokubedownscaler-e2e",
+		"-f", filepath.Join(repoRoot, "test", "e2e", "testdata", "downscale-resources-rbac.yaml"))
+}
+
+// waitForCustomResourceAccess waits until Kubernetes has copied the labelled
+// ClusterRole's rules into the release's aggregated ClusterRole, which it does
+// shortly after the release creates it.
+func waitForCustomResourceAccess() error {
+	name := deploymentName + "-custom-resources"
+	deadline := time.Now().Add(time.Minute)
+
+	for {
+		role, err := k8s.kube.RbacV1().ClusterRoles().Get(context.Background(), name, metav1.GetOptions{})
+		if err == nil && len(role.Rules) > 0 {
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("ClusterRole %s has no aggregated rules after a minute (err: %v)", name, err)
+		}
+
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// buildImage builds the downscaler image: from the release Dockerfile by
+// default, or with E2E_IMAGE_BUILD=local from a binary built on this machine.
+func buildImage(ref string) error {
+	switch mode := os.Getenv("E2E_IMAGE_BUILD"); mode {
+	case "":
+		return command("docker", "buildx", "build", "--load", "--progress=plain",
+			"-f", filepath.Join(repoRoot, "build", "kubedownscaler", "Dockerfile"),
+			"-t", ref, repoRoot)
+	case "local":
+		return buildLocalImage(ref)
+	default:
+		return fmt.Errorf("%w: E2E_IMAGE_BUILD=%q, use local or leave it unset", errUnsupportedSetting, mode)
+	}
+}
+
+// buildLocalImage builds the downscaler for Linux with this machine's Go build
+// cache, so a rebuild only compiles what changed, then wraps the binary in an
+// image like the release Dockerfile's final stage.
+func buildLocalImage(ref string) error {
+	dir, err := os.MkdirTemp("", "gokubedownscaler-e2e-image-")
+	if err != nil {
+		return fmt.Errorf("failed to create the image build folder: %w", err)
+	}
+
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	build := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w",
+		"-o", filepath.Join(dir, "gokubedownscaler"), "./cmd/kubedownscaler")
+	build.Dir = repoRoot
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+
+	if err := runCommand(build); err != nil {
+		return err
+	}
+
+	dockerfile := "FROM scratch\nCOPY gokubedownscaler /app/gokubedownscaler\nENTRYPOINT [\"/app/gokubedownscaler\"]\n"
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
+		return fmt.Errorf("failed to write the image Dockerfile: %w", err)
+	}
+
+	return command("docker", "buildx", "build", "--load", "--progress=plain", "-t", ref, dir)
 }
 
 func tearDown() {
 	progress("teardown")
 
 	for _, args := range [][]string{
-		{"delete", "namespace", envNamespace, "--wait=true", "--timeout=10m"},
+		{"delete", "namespace", testNamespace, "--wait=true", "--timeout=10m"},
 	} {
 		_ = kubectl(args...)
 	}
@@ -362,6 +525,7 @@ func runCommand(cmd *exec.Cmd) error {
 	cmd.Stderr = both
 
 	err := cmd.Run()
+
 	live.flush()
 
 	if err != nil {

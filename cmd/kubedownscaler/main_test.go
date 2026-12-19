@@ -340,3 +340,8 @@ func TestScanWorkload_DisableWorkloadScope(t *testing.T) {
 		})
 	}
 }
+
+// RefreshDownscaleResources does nothing: these tests use built-in resources only.
+func (m *MockClient) RefreshDownscaleResources(_ []string, _ bool, _ context.Context) error {
+	return nil
+}

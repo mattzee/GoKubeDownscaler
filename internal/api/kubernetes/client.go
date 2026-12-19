@@ -82,6 +82,8 @@ type Client interface {
 	GetDownscalePolicies(namespaces []string, ctx context.Context) ([]*policy.Policy, error)
 	// UpdateDownscalePolicyStatus writes the status of a DownscalePolicy
 	UpdateDownscalePolicyStatus(update policy.StatusUpdate, ctx context.Context) error
+	// RefreshDownscaleResources registers the valid DownscaleResources as workload definitions
+	RefreshDownscaleResources(includeResources []string, writeStatus bool, ctx context.Context) error
 }
 
 // NewClient makes a new Client.
@@ -94,6 +96,7 @@ func NewClient(kubeconfig string, dryRun bool, qps float64, burst, timeout int) 
 	var scheme *runtime.Scheme
 
 	kubeclient.dryRun = dryRun
+	kubeclient.downscaleResourceLog = &downscaleResourceLog{}
 
 	config, err := getConfig(kubeconfig)
 	if err != nil {
@@ -210,8 +213,9 @@ func NewScheme() (*runtime.Scheme, error) {
 
 // client is a Kubernetes client with downscaling specific functions.
 type client struct {
-	clientsets *scalable.Clientsets
-	dryRun     bool
+	clientsets           *scalable.Clientsets
+	dryRun               bool
+	downscaleResourceLog *downscaleResourceLog
 }
 
 // GetNamespaceAnnotations gets the annotations of the workload's namespace.
@@ -248,6 +252,11 @@ func (c client) GetWorkloads(
 
 	for _, namespace := range namespaces {
 		for _, resourceType := range resourceTypes {
+			if !scalable.IsSupportedResource(strings.ToLower(resourceType)) {
+				// not defined by a DownscaleResource (yet); RefreshDownscaleResources logs it
+				continue
+			}
+
 			slog.Debug("getting workloads from resource type", "resourceType", resourceType)
 
 			workloads, err := scalable.GetWorkloads(strings.ToLower(resourceType), namespace, c.clientsets, ctx)

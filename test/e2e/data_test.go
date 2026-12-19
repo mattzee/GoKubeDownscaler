@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -90,7 +91,7 @@ func quietly(ctx context.Context) context.Context {
 // podExec runs a command in a container of a pod in the test namespace and
 // returns its output.
 func podExec(ctx context.Context, pod, container string, command ...string) (string, error) {
-	args := append([]string{"--context", k8s.context, "-n", envNamespace, "exec", pod, "-c", container, "--"}, command...)
+	args := append([]string{"--context", k8s.context, "-n", testNamespace, "exec", pod, "-c", container, "--"}, command...)
 
 	var stdout, stderr bytes.Buffer
 
@@ -109,7 +110,7 @@ func podExec(ctx context.Context, pod, container string, command ...string) (str
 }
 
 func secretValue(ctx context.Context, name, key string) (string, error) {
-	secret, err := k8s.kube.CoreV1().Secrets(envNamespace).Get(ctx, name, metav1.GetOptions{})
+	secret, err := k8s.kube.CoreV1().Secrets(testNamespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", err
 	}
@@ -233,7 +234,7 @@ func readElasticsearch(ctx context.Context) (bool, string) {
 	}
 
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		return false, fmt.Sprintf("unreadable response: %s", out)
+		return false, "unreadable response: " + out
 	}
 
 	return readResult(doc.Source.Value, nil)
@@ -256,7 +257,7 @@ func redisMaster(ctx context.Context) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("no Redis replication pod reports role:master")
+	return "", errors.New("no Redis replication pod reports role:master")
 }
 
 func writeRedis(ctx context.Context) error {
@@ -311,12 +312,12 @@ func sentinelKnowsMaster(ctx context.Context) (bool, string) {
 		return false, err.Error()
 	}
 
-	pod, err := k8s.kube.CoreV1().Pods(envNamespace).Get(ctx, master, metav1.GetOptions{})
+	pod, err := k8s.kube.CoreV1().Pods(testNamespace).Get(ctx, master, metav1.GetOptions{})
 	if err != nil {
 		return false, err.Error()
 	}
 
-	sentinels, err := k8s.kube.CoreV1().Pods(envNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=redis-sentinel-sentinel"})
+	sentinels, err := k8s.kube.CoreV1().Pods(testNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=redis-sentinel-sentinel"})
 	if err != nil {
 		return false, err.Error()
 	}

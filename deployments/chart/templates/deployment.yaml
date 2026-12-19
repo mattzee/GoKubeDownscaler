@@ -28,12 +28,8 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- if or .Values.podAnnotations .Values.forceRestartOnConfigChange (include "go-kube-downscaler.hasIncludedDefinitions" .) }}
+      {{- if or .Values.podAnnotations .Values.forceRestartOnConfigChange }}
       annotations:
-        {{- if include "go-kube-downscaler.hasIncludedDefinitions" . }}
-        # Definitions are only read at startup, so a change must roll the pods.
-        checksum/workload-definitions: {{ include "go-kube-downscaler.workloadDefinitionsList" . | sha256sum }}
-        {{- end }}
         {{- if .Values.forceRestartOnConfigChange }}
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- end }}
@@ -60,9 +56,6 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --include-resources={{ join "," .Values.includedResources }}
-            {{- if include "go-kube-downscaler.hasIncludedDefinitions" . }}
-            - --workload-definitions-file=/etc/downscaler/workload-definitions.yaml
-            {{- end }}
             - --port={{ .Values.port }}
             {{- with .Values.healthProbes.livenessStaleAfter }}
             - --health-stale-after={{ . }}
@@ -138,12 +131,6 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          {{- if include "go-kube-downscaler.hasIncludedDefinitions" . }}
-          volumeMounts:
-            - name: workload-definitions
-              mountPath: /etc/downscaler
-              readOnly: true
-          {{- end }}
           {{- with .Values.healthProbes }}
           {{- if .startupProbe.enabled }}
           startupProbe:
@@ -158,12 +145,6 @@ spec:
             {{- include "go-kube-downscaler.probe" (dict "path" "/readyz" "probe" .readinessProbe) | nindent 12 }}
           {{- end }}
           {{- end }}
-      {{- if include "go-kube-downscaler.hasIncludedDefinitions" . }}
-      volumes:
-        - name: workload-definitions
-          configMap:
-            name: {{ include "go-kube-downscaler.workloadDefinitionsConfigMapName" . }}
-      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

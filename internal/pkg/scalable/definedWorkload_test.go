@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/caas-team/gokubedownscaler/api/v1alpha1"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/definitions"
 	"github.com/caas-team/gokubedownscaler/internal/pkg/values"
 	"github.com/stretchr/testify/assert"
@@ -80,59 +81,36 @@ func TestDefinedReplicaResource_GetReplicas(t *testing.T) {
 func TestDefinedReplicaResource_SetReplicas(t *testing.T) {
 	t.Parallel()
 
-	defs := exampleDefinitions(t)
+	rabbit := exampleDefinitions(t)["rabbitmqclusters"]
+	// floored stands in for a CRD that rejects a replica count of 0.
+	floored := &definitions.Definition{
+		Resource: "floored",
+		Group:    "example.com",
+		Version:  "v1",
+		Kind:     "Floored",
+		Replicas: &definitions.Replicas{Path: "spec.size", Minimum: 1},
+	}
 
 	tests := []struct {
-		name     string
-		resource string
-		kind     string
-		path     []string
-		target   int32
-		want     int64
+		name   string
+		def    *definitions.Definition
+		path   []string
+		target int32
+		want   int64
 	}{
-		{
-			name:     "rabbit to 0",
-			resource: "rabbitmqclusters",
-			kind:     "RabbitmqCluster",
-			path:     []string{"spec", "replicas"},
-			target:   0,
-			want:     0,
-		},
-		{
-			name:     "sentinel clamped to minimum",
-			resource: "redissentinels",
-			kind:     "RedisSentinel",
-			path:     []string{"spec", "clusterSize"},
-			target:   0,
-			want:     1,
-		},
-		{
-			name:     "sentinel above minimum",
-			resource: "redissentinels",
-			kind:     "RedisSentinel",
-			path:     []string{"spec", "clusterSize"},
-			target:   2,
-			want:     2,
-		},
-		{
-			name:     "replication to 0",
-			resource: "redisreplications",
-			kind:     "RedisReplication",
-			path:     []string{"spec", "clusterSize"},
-			target:   0,
-			want:     0,
-		},
+		{name: "rabbit to 0", def: rabbit, path: []string{"spec", "replicas"}, target: 0, want: 0},
+		{name: "clamped to minimum", def: floored, path: []string{"spec", "size"}, target: 0, want: 1},
+		{name: "above minimum", def: floored, path: []string{"spec", "size"}, target: 2, want: 2},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			def := defs[test.resource]
-			obj := newFixture(def.Group+"/"+def.Version, test.kind, nil, map[string]any{})
+			obj := newFixture(test.def.Group+"/"+test.def.Version, test.def.Kind, nil, map[string]any{})
 			require.NoError(t, unstructured.SetNestedField(obj.Object, int64(3), test.path...))
 
-			require.NoError(t, replicaResource(t, def, obj).setReplicas(test.target))
+			require.NoError(t, replicaResource(t, test.def, obj).setReplicas(test.target))
 
 			got, _, _ := unstructured.NestedInt64(obj.Object, test.path...)
 			assert.Equal(t, test.want, got)
@@ -352,20 +330,37 @@ func TestDefinitionRegistry(t *testing.T) {
 		}
 	}
 
-	require.Error(t, RegisterDefinitions([]definitions.Definition{{Resource: "deployments"}}, nil), "built-in names cannot be shadowed")
-	require.ErrorIs(t, RegisterDefinitions([]definitions.Definition{
-		{Resource: "mydeployments", Group: "apps", Version: "v1", Kind: "Deployment"},
-	}, nil), definitions.ErrInvalidDefinition, "built-in group/kinds cannot be taken over")
-	require.ErrorIs(t, RegisterDefinitions([]definitions.Definition{
-		{Resource: "mykruisesets", Group: "apps.kruise.io", Version: "v1beta1", Kind: "StatefulSet"},
-	}, nil), definitions.ErrInvalidDefinition, "the kind name alone is not enough, the group must match too")
-	require.ErrorIs(t, RegisterDefinitions([]definitions.Definition{
+	valid := func(resource, group, kind string) definitions.Definition {
+		return definitions.Definition{
+			Resource: resource, Group: group, Version: "v1", Kind: kind,
+			Replicas: &definitions.Replicas{Path: "spec.replicas"},
+		}
+	}
+	rejected := RegisterDefinitions([]definitions.Definition{
+		valid("deployments", "example.com", "Thing"),
+		valid("mydeployments", "apps", "Deployment"),
+		valid("mykruisesets", "apps.kruise.io", "StatefulSet"),
 		{
 			Resource: "mypostgres", Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster",
-			Suspend: &definitions.Suspend{Annotation: "cnpg.io/hibernation", SuspendedValue: "on", ResumedValue: "off"},
+			Suspend: &definitions.AnnotationStep{SetAnnotations: map[string]string{"cnpg.io/hibernation": "on"}},
+			Resume:  &definitions.AnnotationStep{SetAnnotations: map[string]string{"cnpg.io/hibernation": "off"}},
 		},
-	}, nil), definitions.ErrInvalidDefinition, "built-in operator scalers such as CNPG cannot be redefined")
-	require.NoError(t, RegisterDefinitions(list, included))
+		valid("things", "example.com", "Thing"),
+		valid("morethings", "example.com", "Thing"),
+		{Resource: "broken", Group: "example.com", Version: "v1", Kind: "Broken"},
+	}, []string{"things"})
+	assert.Equal(t, v1alpha1.ReasonBuiltIn, rejected["deployments"].Reason, "built-in names cannot be shadowed")
+	assert.Equal(t, v1alpha1.ReasonBuiltIn, rejected["mydeployments"].Reason, "built-in group/kinds cannot be taken over")
+	assert.Equal(t, v1alpha1.ReasonBuiltIn, rejected["mykruisesets"].Reason, "the kind name alone is not enough, the group must match too")
+	assert.Equal(t, v1alpha1.ReasonBuiltIn, rejected["mypostgres"].Reason, "built-in operator scalers such as CNPG cannot be redefined")
+	assert.Equal(t, v1alpha1.ReasonDuplicate, rejected["morethings"].Reason, "the first DownscaleResource for a group/kind wins")
+	assert.Contains(t, rejected["morethings"].Message, `"things"`)
+	assert.Equal(t, v1alpha1.ReasonInvalidSpec, rejected["broken"].Reason)
+	assert.NotContains(t, rejected, "things")
+	assert.Equal(t, []string{"things"}, RegisteredResources(), "rejected definitions are not registered")
+	assert.Equal(t, []string{"nothings"}, UnsupportedResources([]string{"things", "Deployments", "nothings"}))
+
+	assert.Empty(t, RegisterDefinitions(list, included))
 
 	assert.True(t, IsSupportedResource("deployments"))
 	assert.True(t, IsSupportedResource(ScaledObjectsResource), "GetScaledObjects looks ScaledObjects up by this name")
@@ -385,7 +380,7 @@ func TestDefinitionRegistry(t *testing.T) {
 	assert.False(t, isManagedByOwnerReference(owned(sentinel, "RedisSentinel")),
 		"a defined owner that isn't included leaves its StatefulSets to the statefulsets scaler")
 
-	require.NoError(t, RegisterDefinitions(list, append(included, "RedisSentinels")))
+	assert.Empty(t, RegisterDefinitions(list, append(included, "RedisSentinels")))
 	assert.True(t, isManagedByOwnerReference(owned(sentinel, "RedisSentinel")),
 		"an included defined owner scales its StatefulSets itself")
 	assert.False(t, isManagedByOwnerReference(owned("example.com/v1", "RedisSentinel")),

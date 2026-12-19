@@ -1,0 +1,100 @@
+{{- /*
+Lets the downscaler read DownscaleResources and write their status. They are
+cluster-scoped, so this is a ClusterRole even with constrainedNamespaces.
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "go-kube-downscaler.fullname" . }}-downscale-resources
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups:
+      - kube-downscaler.io
+    resources:
+      - downscaleresources
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - kube-downscaler.io
+    resources:
+      - downscaleresources/status
+    verbs:
+      - patch
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "go-kube-downscaler.fullname" . }}-downscale-resources
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "go-kube-downscaler.fullname" . }}-downscale-resources
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "go-kube-downscaler.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+{{- /*
+Permissions for the custom resources of DownscaleResources created outside the
+chart. Kubernetes fills this ClusterRole with the rules of every ClusterRole
+labelled kube-downscaler.io/aggregate-to-downscaler: "true". It is bound
+cluster-wide, or in each constrained namespace only.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "go-kube-downscaler.fullname" . }}-custom-resources
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+aggregationRule:
+  clusterRoleSelectors:
+    - matchLabels:
+        kube-downscaler.io/aggregate-to-downscaler: "true"
+rules: []
+{{- if .Values.constrainedNamespaces }}
+{{- range $namespace := .Values.constrainedNamespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "go-kube-downscaler.fullname" $ }}-custom-resources
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "go-kube-downscaler.fullname" $ }}-custom-resources
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "go-kube-downscaler.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- else }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "go-kube-downscaler.fullname" . }}-custom-resources
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "go-kube-downscaler.fullname" . }}-custom-resources
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "go-kube-downscaler.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

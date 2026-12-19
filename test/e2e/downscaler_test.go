@@ -28,6 +28,9 @@ const (
 	forceUptime      = "downscaler/force-uptime"
 	eckPause         = "eck.k8s.elastic.co/pause-orchestration"
 	cnpgHibernation  = "cnpg.io/hibernation"
+	// The Redis operator checks these keys in lowercase, whatever its docs say.
+	redisReplicationSkip = "redisreplication.opstreelabs.in/skip-reconcile"
+	redisSentinelSkip    = "redissentinel.opstreelabs.in/skip-reconcile"
 
 	readyTimeout = 15 * time.Minute
 	scaleTimeout = 5 * time.Minute
@@ -55,12 +58,12 @@ func TestDownscaler(t *testing.T) {
 
 	preconditionsMet := t.Run("preconditions", func(t *testing.T) {
 		eventually(t, readyTimeout, check{"the downscaler is ready", downscalerReady})
-		eventually(t, readyTimeout, check{"all pods in " + envNamespace + " are ready", podsReady})
+		eventually(t, readyTimeout, check{"all pods in " + testNamespace + " are ready", podsReady})
 		expectHealthy(t, "every operator must start healthy")
 	})
 	if !preconditionsMet {
-		// Scaling a broken environment would only produce misleading results.
-		t.Fatal("stopping: the environment is not healthy, so nothing after the preconditions would be meaningful")
+		// Scaling a broken test namespace would only produce misleading results.
+		t.Fatal("stopping: the test namespace is not healthy, so nothing after the preconditions would be meaningful")
 	}
 
 	t.Run("downscaler health", func(t *testing.T) {
@@ -77,11 +80,12 @@ func TestDownscaler(t *testing.T) {
 			strings.Contains(string(metrics), "kubedownscaler_cycle_executions_total"), presence(string(metrics), "kubedownscaler_cycle_executions_total"))
 
 		logs := downscalerLogs(ctx, t, pod)
-		verify(t, "the downscaler logged \"loaded workload definitions\"",
-			strings.Contains(logs, "loaded workload definitions"), presence(logs, "loaded workload definitions"))
+		verify(t, "the downscaler logged \"registered downscale resources\"",
+			strings.Contains(logs, "registered downscale resources"), presence(logs, "registered downscale resources"))
 
 		for _, resource := range []string{"rabbitmqclusters", "elasticsearches", "redisreplications", "redissentinels"} {
-			verify(t, "the loaded definitions include "+resource, strings.Contains(logs, resource), presence(logs, resource))
+			verify(t, "the registered downscale resources include "+resource, strings.Contains(logs, resource), presence(logs, resource))
+			eventually(t, readyTimeout, check{"DownscaleResource " + resource + " is Valid", downscaleResourceValid(resource)})
 		}
 
 		forbidden := strings.Count(strings.ToLower(logs), "forbidden")
@@ -95,6 +99,7 @@ func TestDownscaler(t *testing.T) {
 
 	originals := map[string]int64{
 		"search-es-default":       stsReplicas(ctx, t, "search-es-default"),
+		"redis-replication":       stsReplicas(ctx, t, "redis-replication"),
 		"redis-sentinel-sentinel": stsReplicas(ctx, t, "redis-sentinel-sentinel"),
 		"mongo":                   stsReplicas(ctx, t, "mongo"),
 	}
@@ -109,17 +114,19 @@ func TestDownscaler(t *testing.T) {
 
 	t.Run("excluded workload stays up", func(t *testing.T) {
 		replicas := deploymentReplicas(ctx, t, "web-excluded")
-		verify(t, "Deployment web-excluded still has 1 replica", replicas == 1, fmt.Sprintf("%d", replicas))
+		verify(t, "Deployment web-excluded still has 1 replica", replicas == 1, strconv.FormatInt(replicas, 10))
 
 		annotation := deploymentAnnotation(ctx, t, "web-excluded", originalReplicas)
 		verify(t, "Deployment web-excluded has no "+originalReplicas+" annotation", annotation == "", fmt.Sprintf("%q", annotation))
 	})
 
 	t.Run("operator-owned StatefulSets are left to their operators", func(t *testing.T) {
-		// The operators copy their custom resource's annotations onto these
-		// StatefulSets, so original-replicas can be there; what matters is that
-		// the downscaler did not write it.
-		for _, name := range []string{"rabbit-server", "redis-replication"} {
+		// The operator copies its custom resource's annotations onto this
+		// StatefulSet, so original-replicas can be there; what matters is that
+		// the downscaler did not write it. The Redis, Elasticsearch and MongoDB
+		// StatefulSets are not listed, because the downscaler scales them as
+		// children of their custom resources.
+		for _, name := range []string{"rabbit-server"} {
 			sts, err := getSts(ctx, name)
 			require.NoError(t, err)
 
@@ -151,7 +158,7 @@ func TestDownscaler(t *testing.T) {
 			eventually(t, scaleTimeout, c)
 		}
 
-		eventually(t, readyTimeout, check{"all pods in " + envNamespace + " are ready again", podsReady})
+		eventually(t, readyTimeout, check{"all pods in " + testNamespace + " are ready again", podsReady})
 		expectHealthy(t, "every operator must be healthy again after the upscale")
 	})
 
@@ -192,7 +199,7 @@ func TestDownscaler(t *testing.T) {
 	})
 
 	t.Run("expired windows", func(t *testing.T) {
-		t.Run("an expired workload window yields to the environment", func(t *testing.T) {
+		t.Run("an expired workload window yields to the namespace", func(t *testing.T) {
 			t.Cleanup(func() {
 				_ = patchDeploymentAnnotations(ctx, "web", map[string]any{forceUptime: nil})
 				_ = clearForceAnnotations(ctx)
@@ -210,7 +217,7 @@ func TestDownscaler(t *testing.T) {
 			eventually(t, scaleTimeout, deploymentAt("web", 2))
 		})
 
-		t.Run("an expired environment window hands back to the schedule", func(t *testing.T) {
+		t.Run("an expired namespace window hands back to the schedule", func(t *testing.T) {
 			t.Cleanup(func() { _ = patchNamespaceAnnotations(ctx, map[string]any{uptime: nil, forceDowntime: nil}) })
 
 			window := windowFromNow(90 * time.Second)
@@ -224,6 +231,8 @@ func TestDownscaler(t *testing.T) {
 	t.Run("everything is healthy at the end", func(t *testing.T) {
 		expectHealthy(t, "the run must leave every operator healthy")
 	})
+
+	t.Run("the downscaler never restarted", expectNoDownscalerRestarts)
 }
 
 const (
@@ -240,7 +249,7 @@ func windowFromNow(d time.Duration) string {
 }
 
 // operatorScenario scales one operator's resources on their own, through
-// annotations on the resources themselves rather than on the environment.
+// annotations on the resources themselves rather than on the namespace.
 type operatorScenario struct {
 	name    string
 	targets []target
@@ -274,13 +283,17 @@ func operatorScenarios(originals map[string]int64) []operatorScenario {
 			name:    "redis",
 			targets: []target{{redisReplicationGVK, "redis-replication"}, {redisSentinelGVK, "redis-sentinel"}},
 			down: []check{
-				crInt(redisReplicationGVK, "redis-replication", 0, "spec", "clusterSize"),
-				crInt(redisSentinelGVK, "redis-sentinel", 1, "spec", "clusterSize"),
+				crAnnotation(redisReplicationGVK, "redis-replication", redisReplicationSkip, "true"),
+				crAnnotation(redisSentinelGVK, "redis-sentinel", redisSentinelSkip, "true"),
+				stsAt("redis-replication", 0),
 				stsAt("redis-sentinel-sentinel", 0),
-			},
-			up: []check{
 				crInt(redisReplicationGVK, "redis-replication", active.redis, "spec", "clusterSize"),
 				crInt(redisSentinelGVK, "redis-sentinel", active.sentinel, "spec", "clusterSize"),
+			},
+			up: []check{
+				crAnnotation(redisReplicationGVK, "redis-replication", redisReplicationSkip, "false"),
+				crAnnotation(redisSentinelGVK, "redis-sentinel", redisSentinelSkip, "false"),
+				stsAt("redis-replication", originals["redis-replication"]),
 				stsAt("redis-sentinel-sentinel", originals["redis-sentinel-sentinel"]),
 			},
 		},
@@ -347,12 +360,13 @@ func downscaledChecks(originals map[string]int64) []check {
 		stsAt("search-es-default", 0),
 		stsAnnotationIs("search-es-default", originalReplicas, strconv.FormatInt(originals["search-es-default"], 10)),
 
-		crInt(redisReplicationGVK, "redis-replication", 0, "spec", "clusterSize"),
-		crAnnotation(redisReplicationGVK, "redis-replication", originalReplicas, itoa(active.redis)),
+		crAnnotation(redisReplicationGVK, "redis-replication", redisReplicationSkip, "true"),
+		crInt(redisReplicationGVK, "redis-replication", active.redis, "spec", "clusterSize"),
 		stsAt("redis-replication", 0),
+		stsAnnotationIs("redis-replication", originalReplicas, strconv.FormatInt(originals["redis-replication"], 10)),
 
-		crInt(redisSentinelGVK, "redis-sentinel", 1, "spec", "clusterSize"),
-		crAnnotation(redisSentinelGVK, "redis-sentinel", originalReplicas, itoa(active.sentinel)),
+		crAnnotation(redisSentinelGVK, "redis-sentinel", redisSentinelSkip, "true"),
+		crInt(redisSentinelGVK, "redis-sentinel", active.sentinel, "spec", "clusterSize"),
 		stsAt("redis-sentinel-sentinel", 0),
 		stsAnnotationIs("redis-sentinel-sentinel", originalReplicas, strconv.FormatInt(originals["redis-sentinel-sentinel"], 10)),
 
@@ -376,7 +390,11 @@ func upscaledChecks(originals map[string]int64) []check {
 		crAnnotation(elasticsearchGVK, "search", eckPause, "false"),
 		stsAt("search-es-default", originals["search-es-default"]),
 
+		crAnnotation(redisReplicationGVK, "redis-replication", redisReplicationSkip, "false"),
 		crInt(redisReplicationGVK, "redis-replication", active.redis, "spec", "clusterSize"),
+		stsAt("redis-replication", originals["redis-replication"]),
+
+		crAnnotation(redisSentinelGVK, "redis-sentinel", redisSentinelSkip, "false"),
 		crInt(redisSentinelGVK, "redis-sentinel", active.sentinel, "spec", "clusterSize"),
 		stsAt("redis-sentinel-sentinel", originals["redis-sentinel-sentinel"]),
 
@@ -426,12 +444,15 @@ func eventually(t *testing.T, timeout time.Duration, c check) {
 		switch {
 		case !waited:
 			t.Logf("wait: %s (up to %s), now: %s", c.name, timeout, seen)
+
 			lastReport = time.Now()
 		case seen != last:
 			t.Logf("      %s, now: %s", c.name, seen)
+
 			lastReport = time.Now()
 		case time.Since(lastReport) >= heartbeat:
 			t.Logf("      still waiting %s for %s, now: %s", since(start), c.name, seen)
+
 			lastReport = time.Now()
 		}
 
@@ -515,7 +536,7 @@ func getCR(ctx context.Context, gvk schema.GroupVersionKind, name string) (*unst
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(gvk)
 
-	err := k8s.client.Get(ctx, types.NamespacedName{Namespace: envNamespace, Name: name}, obj)
+	err := k8s.client.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: name}, obj)
 
 	return obj, err
 }
@@ -559,7 +580,7 @@ func crAnnotation(gvk schema.GroupVersionKind, name, key, want string) check {
 }
 
 func getSts(ctx context.Context, name string) (*appsv1.StatefulSet, error) {
-	return k8s.kube.AppsV1().StatefulSets(envNamespace).Get(ctx, name, metav1.GetOptions{})
+	return k8s.kube.AppsV1().StatefulSets(testNamespace).Get(ctx, name, metav1.GetOptions{})
 }
 
 func stsReplicas(ctx context.Context, t *testing.T, name string) int64 {
@@ -580,7 +601,7 @@ func stsAt(name string, want int64) check {
 				return false, err.Error()
 			}
 
-			return int64(*sts.Spec.Replicas) == want, fmt.Sprintf("%d", *sts.Spec.Replicas)
+			return int64(*sts.Spec.Replicas) == want, strconv.Itoa(int(*sts.Spec.Replicas))
 		},
 	}
 }
@@ -602,7 +623,7 @@ func stsAnnotationIs(name, key, want string) check {
 func deploymentReplicas(ctx context.Context, t *testing.T, name string) int64 {
 	t.Helper()
 
-	deploy, err := k8s.kube.AppsV1().Deployments(envNamespace).Get(ctx, name, metav1.GetOptions{})
+	deploy, err := k8s.kube.AppsV1().Deployments(testNamespace).Get(ctx, name, metav1.GetOptions{})
 	require.NoError(t, err)
 
 	return int64(*deploy.Spec.Replicas)
@@ -611,7 +632,7 @@ func deploymentReplicas(ctx context.Context, t *testing.T, name string) int64 {
 func deploymentAnnotation(ctx context.Context, t *testing.T, name, key string) string {
 	t.Helper()
 
-	deploy, err := k8s.kube.AppsV1().Deployments(envNamespace).Get(ctx, name, metav1.GetOptions{})
+	deploy, err := k8s.kube.AppsV1().Deployments(testNamespace).Get(ctx, name, metav1.GetOptions{})
 	require.NoError(t, err)
 
 	return deploy.Annotations[key]
@@ -621,12 +642,12 @@ func deploymentAt(name string, want int64) check {
 	return check{
 		name: fmt.Sprintf("Deployment %s has %d replicas", name, want),
 		ok: func(ctx context.Context) (bool, string) {
-			deploy, err := k8s.kube.AppsV1().Deployments(envNamespace).Get(ctx, name, metav1.GetOptions{})
+			deploy, err := k8s.kube.AppsV1().Deployments(testNamespace).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
 				return false, err.Error()
 			}
 
-			return int64(*deploy.Spec.Replicas) == want, fmt.Sprintf("%d", *deploy.Spec.Replicas)
+			return int64(*deploy.Spec.Replicas) == want, strconv.Itoa(int(*deploy.Spec.Replicas))
 		},
 	}
 }
@@ -635,7 +656,7 @@ func noPods(selector string) check {
 	return check{
 		name: "no pods match " + selector,
 		ok: func(ctx context.Context) (bool, string) {
-			pods, err := k8s.kube.CoreV1().Pods(envNamespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+			pods, err := k8s.kube.CoreV1().Pods(testNamespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 			if err != nil {
 				return false, err.Error()
 			}
@@ -645,9 +666,9 @@ func noPods(selector string) check {
 	}
 }
 
-// podsReady holds when every pod in the environment namespace is ready or has completed.
+// podsReady holds when every pod in the test namespace is ready or has completed.
 func podsReady(ctx context.Context) (bool, string) {
-	pods, err := k8s.kube.CoreV1().Pods(envNamespace).List(ctx, metav1.ListOptions{})
+	pods, err := k8s.kube.CoreV1().Pods(testNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, err.Error()
 	}
@@ -718,7 +739,7 @@ func downscalerLogs(ctx context.Context, t *testing.T, pod string) string {
 
 func annotateNamespace(ctx context.Context, t *testing.T, annotations map[string]any) {
 	t.Helper()
-	doAction(t, "namespace "+envNamespace+": "+describeAnnotations(annotations), func() error {
+	doAction(t, "namespace "+testNamespace+": "+describeAnnotations(annotations), func() error {
 		return patchNamespaceAnnotations(ctx, annotations)
 	})
 }
@@ -730,7 +751,7 @@ func patchNamespaceAnnotations(ctx context.Context, annotations map[string]any) 
 		return err
 	}
 
-	return k8s.client.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: envNamespace}}, patch)
+	return k8s.client.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace}}, patch)
 }
 
 // mergeAnnotations builds a merge patch that sets each annotation, or removes it when its value is nil.
@@ -751,7 +772,7 @@ func patchCRAnnotations(ctx context.Context, gvk schema.GroupVersionKind, name s
 
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(gvk)
-	obj.SetNamespace(envNamespace)
+	obj.SetNamespace(testNamespace)
 	obj.SetName(name)
 
 	return k8s.client.Patch(ctx, obj, patch)
@@ -763,13 +784,13 @@ func patchDeploymentAnnotations(ctx context.Context, name string, annotations ma
 		return err
 	}
 
-	return k8s.client.Patch(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: envNamespace, Name: name}}, patch)
+	return k8s.client.Patch(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name}}, patch)
 }
 
 func deploymentGeneration(ctx context.Context, t *testing.T, name string) int64 {
 	t.Helper()
 
-	deploy, err := k8s.kube.AppsV1().Deployments(envNamespace).Get(ctx, name, metav1.GetOptions{})
+	deploy, err := k8s.kube.AppsV1().Deployments(testNamespace).Get(ctx, name, metav1.GetOptions{})
 	require.NoError(t, err)
 
 	return deploy.Generation
@@ -805,19 +826,19 @@ func snapshot(ctx context.Context, t *testing.T) map[string]string {
 			state[key+" "+strings.Join(cr.path, ".")] = crString(ctx, cr.gvk, cr.name, cr.path...)
 		}
 
-		for _, annotation := range []string{originalReplicas, eckPause, cnpgHibernation} {
+		for _, annotation := range []string{originalReplicas, eckPause, cnpgHibernation, redisReplicationSkip, redisSentinelSkip} {
 			state[key+" "+annotation] = obj.GetAnnotations()[annotation]
 		}
 	}
 
-	statefulSets, err := k8s.kube.AppsV1().StatefulSets(envNamespace).List(ctx, metav1.ListOptions{})
+	statefulSets, err := k8s.kube.AppsV1().StatefulSets(testNamespace).List(ctx, metav1.ListOptions{})
 	require.NoError(t, err)
 
 	for _, sts := range statefulSets.Items {
 		state["StatefulSet/"+sts.Name] = fmt.Sprintf("%d %s", *sts.Spec.Replicas, sts.Annotations[originalReplicas])
 	}
 
-	deployments, err := k8s.kube.AppsV1().Deployments(envNamespace).List(ctx, metav1.ListOptions{})
+	deployments, err := k8s.kube.AppsV1().Deployments(testNamespace).List(ctx, metav1.ListOptions{})
 	require.NoError(t, err)
 
 	for _, deploy := range deployments.Items {
@@ -827,7 +848,7 @@ func snapshot(ctx context.Context, t *testing.T) map[string]string {
 	return state
 }
 
-// noOriginalAnnotations holds when no workload in the environment namespace still
+// noOriginalAnnotations holds when no workload in the test namespace still
 // carries the original-replicas annotation.
 func noOriginalAnnotations(ctx context.Context) (bool, string) {
 	var left []string
@@ -838,7 +859,7 @@ func noOriginalAnnotations(ctx context.Context) (bool, string) {
 		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
 
-		if err := k8s.client.List(ctx, list, ctrlclient.InNamespace(envNamespace)); err != nil {
+		if err := k8s.client.List(ctx, list, ctrlclient.InNamespace(testNamespace)); err != nil {
 			return false, err.Error()
 		}
 
@@ -849,7 +870,7 @@ func noOriginalAnnotations(ctx context.Context) (bool, string) {
 		}
 	}
 
-	statefulSets, err := k8s.kube.AppsV1().StatefulSets(envNamespace).List(ctx, metav1.ListOptions{})
+	statefulSets, err := k8s.kube.AppsV1().StatefulSets(testNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, err.Error()
 	}
@@ -862,7 +883,7 @@ func noOriginalAnnotations(ctx context.Context) (bool, string) {
 		}
 	}
 
-	deployments, err := k8s.kube.AppsV1().Deployments(envNamespace).List(ctx, metav1.ListOptions{})
+	deployments, err := k8s.kube.AppsV1().Deployments(testNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, err.Error()
 	}
@@ -955,4 +976,27 @@ func diffSnapshots(before, after map[string]string) []string {
 	sort.Strings(changed)
 
 	return changed
+}
+
+// downscaleResourceValid checks that the downscaler marked the DownscaleResource
+// Valid, which it does on its first scan after reading it.
+func downscaleResourceValid(name string) func(ctx context.Context) (bool, string) {
+	return func(ctx context.Context) (bool, string) {
+		object := &unstructured.Unstructured{}
+		object.SetGroupVersionKind(schema.GroupVersionKind{Group: "kube-downscaler.io", Version: "v1alpha1", Kind: "DownscaleResource"})
+
+		if err := k8s.client.Get(ctx, ctrlclient.ObjectKey{Name: name}, object); err != nil {
+			return false, err.Error()
+		}
+
+		conditions, _, _ := unstructured.NestedSlice(object.Object, "status", "conditions")
+		for _, item := range conditions {
+			condition, _ := item.(map[string]any)
+			if condition["type"] == "Valid" {
+				return condition["status"] == "True", fmt.Sprintf("%v: %v", condition["reason"], condition["message"])
+			}
+		}
+
+		return false, "no Valid condition yet"
+	}
 }
