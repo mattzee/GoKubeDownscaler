@@ -33,10 +33,14 @@ type profile struct {
 }
 
 var profiles = map[string]profile{
-	"single": {name: "single", envFile: "environment.yaml",
-		rabbit: 1, elasticsearch: 1, redis: 2, sentinel: 3, postgres: 1, mongo: 1},
-	"ha": {name: "ha", envFile: "environment-ha.yaml",
-		rabbit: 3, elasticsearch: 3, redis: 3, sentinel: 3, postgres: 3, mongo: 3},
+	"single": {
+		name: "single", envFile: "environment.yaml",
+		rabbit: 1, elasticsearch: 1, redis: 2, sentinel: 3, postgres: 1, mongo: 1,
+	},
+	"ha": {
+		name: "ha", envFile: "environment-ha.yaml",
+		rabbit: 3, elasticsearch: 3, redis: 3, sentinel: 3, postgres: 3, mongo: 3,
+	},
 }
 
 // active is the profile this run uses, set by TestMain from E2E_PROFILE.

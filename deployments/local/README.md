@@ -293,15 +293,15 @@ Later runs take about 8 minutes.
 The tests are the same in both profiles.
 Only the number of copies of each service changes:
 
-| Service                                    | `single` (default) | `ha`                                 |
-| ------------------------------------------ | ------------------ | ------------------------------------ |
-| RabbitMQ (`rabbit`)                        | 1 node, 512Mi      | 3 nodes, 384Mi each                  |
-| Elasticsearch (`search`)                   | 1 node, 2Gi        | 3 nodes, 1Gi each                    |
-| Redis replication (`redis-replication`)    | 2 pods (1 master, 1 replica) | 3 pods (1 master, 2 replicas) |
-| Redis Sentinel (`redis-sentinel`)          | 3 sentinels        | 3 sentinels                          |
-| Postgres (`pg`)                            | 1 instance         | 3 instances (1 primary, 2 standbys)  |
-| MongoDB (`mongo`)                          | 1 member           | 3 members (a replica set)            |
-| Deployments (`web`, `web-excluded`)        | 2 and 1 replicas   | 2 and 1 replicas                     |
+| Service                                 | `single` (default)           | `ha`                                |
+| --------------------------------------- | ---------------------------- | ----------------------------------- |
+| RabbitMQ (`rabbit`)                     | 1 node, 512Mi                | 3 nodes, 384Mi each                 |
+| Elasticsearch (`search`)                | 1 node, 2Gi                  | 3 nodes, 1Gi each                   |
+| Redis replication (`redis-replication`) | 2 pods (1 master, 1 replica) | 3 pods (1 master, 2 replicas)       |
+| Redis Sentinel (`redis-sentinel`)       | 3 sentinels                  | 3 sentinels                         |
+| Postgres (`pg`)                         | 1 instance                   | 3 instances (1 primary, 2 standbys) |
+| MongoDB (`mongo`)                       | 1 member                     | 3 members (a replica set)           |
+| Deployments (`web`, `web-excluded`)     | 2 and 1 replicas             | 2 and 1 replicas                    |
 
 The sample workloads for each profile are in
 [`test/e2e/testdata/environment.yaml`](../../test/e2e/testdata/environment.yaml) and
