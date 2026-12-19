@@ -4,11 +4,13 @@
 // next to real operators, and checks downscaling and upscaling end to
 // end. It only runs with the e2e build tag:
 //
-//	go test -tags e2e -v -timeout 60m ./test/e2e/...
+//	go test -tags e2e -v -timeout 75m ./test/e2e/...
 //
 // The cluster is the current kubeconfig context, which must be a local one
 // (docker-desktop or kind-*). Environment:
 //
+//	E2E_PROFILE=single|ha     one copy of each service (default), or three;
+//	                          see profile_test.go
 //	E2E_SKIP_SETUP=1          reuse what a previous run installed
 //	E2E_TEARDOWN=1            remove everything the run installed afterwards
 //	E2E_DOWNSCALER_LOGS=info  stream the downscaler's logs while the tests run:
@@ -99,17 +101,27 @@ func TestMain(m *testing.M) {
 func run(m *testing.M) int {
 	var err error
 
+	if err = selectProfile(); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 1
+	}
+
 	k8s, err = connect()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e:", err)
 		return 1
 	}
 
+	progress("profile %s (testdata/%s)", active.name, active.envFile)
+
 	if os.Getenv("E2E_SKIP_SETUP") != "1" {
 		if err := setUp(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, "e2e setup:", err)
 			return 1
 		}
+	} else if err := checkSkippedSetup(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e:", err)
+		return 1
 	}
 
 	logsCtx, stopLogs := context.WithCancel(context.Background())
@@ -174,9 +186,7 @@ func setUp(ctx context.Context) error {
 			return helmInstall("cert-manager", "jetstack/cert-manager", certManagerVersion, "cert-manager",
 				"--set", "crds.enabled=true", "--wait")
 		}},
-		{"data namespace", func() error {
-			return kubectlApplyStdin(fmt.Sprintf("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n", envNamespace))
-		}},
+		{"data namespace", func() error { return prepareNamespace(ctx) }},
 		{"RabbitMQ operator", func() error {
 			return kubectl("apply", "-f",
 				"https://github.com/rabbitmq/cluster-operator/releases/download/"+rabbitmqVersion+"/cluster-operator.yml")
@@ -203,7 +213,7 @@ func setUp(ctx context.Context) error {
 		{"sample workloads", func() error {
 			return firstError(
 				clearForceAnnotations(ctx),
-				kubectl("apply", "-n", envNamespace, "-f", filepath.Join(repoRoot, "test", "e2e", "testdata", "environment.yaml")),
+				kubectl("apply", "-n", envNamespace, "-f", filepath.Join(repoRoot, "test", "e2e", "testdata", active.envFile)),
 			)
 		}},
 		{"downscaler", deployDownscaler},

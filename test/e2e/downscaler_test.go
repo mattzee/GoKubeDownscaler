@@ -88,6 +88,11 @@ func TestDownscaler(t *testing.T) {
 		verify(t, "no RBAC \"forbidden\" errors in the downscaler log", forbidden == 0, fmt.Sprintf("%d occurrences", forbidden))
 	})
 
+	t.Run("write test data", func(t *testing.T) {
+		requireDataProbesCoverOperators(t, operatorScenarios(nil))
+		writeTestData(ctx, t)
+	})
+
 	originals := map[string]int64{
 		"search-es-default":       stsReplicas(ctx, t, "search-es-default"),
 		"redis-sentinel-sentinel": stsReplicas(ctx, t, "redis-sentinel-sentinel"),
@@ -150,6 +155,10 @@ func TestDownscaler(t *testing.T) {
 		expectHealthy(t, "every operator must be healthy again after the upscale")
 	})
 
+	t.Run("data survived the downscale", func(t *testing.T) {
+		expectData(t, "")
+	})
+
 	t.Run("hand back to schedule", func(t *testing.T) {
 		annotateNamespace(ctx, t, map[string]any{forceUptime: nil})
 
@@ -189,8 +198,10 @@ func TestDownscaler(t *testing.T) {
 				_ = clearForceAnnotations(ctx)
 			})
 
-			t.Logf("action: Deployment/web: %s", describeAnnotations(map[string]any{forceUptime: expiredWindow}))
-			require.NoError(t, patchDeploymentAnnotations(ctx, "web", map[string]any{forceUptime: expiredWindow}))
+			annotations := map[string]any{forceUptime: expiredWindow}
+			doAction(t, "Deployment web: "+describeAnnotations(annotations), func() error {
+				return patchDeploymentAnnotations(ctx, "web", annotations)
+			})
 			annotateNamespace(ctx, t, map[string]any{forceDowntime: "true"})
 
 			eventually(t, scaleTimeout, deploymentAt("web", 0))
@@ -248,7 +259,7 @@ func operatorScenarios(originals map[string]int64) []operatorScenario {
 			name:    "rabbitmq",
 			targets: []target{{rabbitmqClusterGVK, "rabbit"}},
 			down:    []check{crInt(rabbitmqClusterGVK, "rabbit", 0, "spec", "replicas"), stsAt("rabbit-server", 0)},
-			up:      []check{crInt(rabbitmqClusterGVK, "rabbit", 1, "spec", "replicas")},
+			up:      []check{crInt(rabbitmqClusterGVK, "rabbit", active.rabbit, "spec", "replicas")},
 		},
 		{
 			name:    "elasticsearch",
@@ -268,8 +279,8 @@ func operatorScenarios(originals map[string]int64) []operatorScenario {
 				stsAt("redis-sentinel-sentinel", 0),
 			},
 			up: []check{
-				crInt(redisReplicationGVK, "redis-replication", 2, "spec", "clusterSize"),
-				crInt(redisSentinelGVK, "redis-sentinel", 3, "spec", "clusterSize"),
+				crInt(redisReplicationGVK, "redis-replication", active.redis, "spec", "clusterSize"),
+				crInt(redisSentinelGVK, "redis-sentinel", active.sentinel, "spec", "clusterSize"),
 				stsAt("redis-sentinel-sentinel", originals["redis-sentinel-sentinel"]),
 			},
 		},
@@ -284,7 +295,7 @@ func operatorScenarios(originals map[string]int64) []operatorScenario {
 			targets: []target{{mongoDBCommunityGVK, "mongo"}},
 			down:    []check{crInt(mongoDBCommunityGVK, "mongo", 0, "spec", "members"), stsAt("mongo", 0)},
 			up: []check{
-				crInt(mongoDBCommunityGVK, "mongo", 1, "spec", "members"),
+				crInt(mongoDBCommunityGVK, "mongo", active.mongo, "spec", "members"),
 				stsAt("mongo", originals["mongo"]),
 			},
 		},
@@ -296,8 +307,9 @@ func runOperatorScenario(ctx context.Context, t *testing.T, op operatorScenario)
 
 	annotateTargets := func(annotations map[string]any) {
 		for _, tg := range op.targets {
-			t.Logf("action: %s/%s: %s", tg.gvk.Kind, tg.name, describeAnnotations(annotations))
-			require.NoError(t, patchCRAnnotations(ctx, tg.gvk, tg.name, annotations))
+			doAction(t, tg.gvk.Kind+" "+tg.name+": "+describeAnnotations(annotations), func() error {
+				return patchCRAnnotations(ctx, tg.gvk, tg.name, annotations)
+			})
 		}
 	}
 
@@ -320,6 +332,7 @@ func runOperatorScenario(ctx context.Context, t *testing.T, op operatorScenario)
 	}
 
 	expectHealthy(t, op.name+" must be healthy again after its own scale-up", op.name)
+	expectData(t, op.name)
 
 	annotateTargets(map[string]any{forceUptime: nil})
 }
@@ -327,7 +340,7 @@ func runOperatorScenario(ctx context.Context, t *testing.T, op operatorScenario)
 func downscaledChecks(originals map[string]int64) []check {
 	return []check{
 		crInt(rabbitmqClusterGVK, "rabbit", 0, "spec", "replicas"),
-		crAnnotation(rabbitmqClusterGVK, "rabbit", originalReplicas, "1"),
+		crAnnotation(rabbitmqClusterGVK, "rabbit", originalReplicas, itoa(active.rabbit)),
 		stsAt("rabbit-server", 0),
 
 		crAnnotation(elasticsearchGVK, "search", eckPause, "true"),
@@ -335,11 +348,11 @@ func downscaledChecks(originals map[string]int64) []check {
 		stsAnnotationIs("search-es-default", originalReplicas, strconv.FormatInt(originals["search-es-default"], 10)),
 
 		crInt(redisReplicationGVK, "redis-replication", 0, "spec", "clusterSize"),
-		crAnnotation(redisReplicationGVK, "redis-replication", originalReplicas, "2"),
+		crAnnotation(redisReplicationGVK, "redis-replication", originalReplicas, itoa(active.redis)),
 		stsAt("redis-replication", 0),
 
 		crInt(redisSentinelGVK, "redis-sentinel", 1, "spec", "clusterSize"),
-		crAnnotation(redisSentinelGVK, "redis-sentinel", originalReplicas, "3"),
+		crAnnotation(redisSentinelGVK, "redis-sentinel", originalReplicas, itoa(active.sentinel)),
 		stsAt("redis-sentinel-sentinel", 0),
 		stsAnnotationIs("redis-sentinel-sentinel", originalReplicas, strconv.FormatInt(originals["redis-sentinel-sentinel"], 10)),
 
@@ -347,7 +360,7 @@ func downscaledChecks(originals map[string]int64) []check {
 		noPods("cnpg.io/cluster=pg"),
 
 		crInt(mongoDBCommunityGVK, "mongo", 0, "spec", "members"),
-		crAnnotation(mongoDBCommunityGVK, "mongo", originalReplicas, "1"),
+		crAnnotation(mongoDBCommunityGVK, "mongo", originalReplicas, itoa(active.mongo)),
 		stsAt("mongo", 0),
 		stsAnnotationIs("mongo", originalReplicas, strconv.FormatInt(originals["mongo"], 10)),
 
@@ -357,19 +370,19 @@ func downscaledChecks(originals map[string]int64) []check {
 
 func upscaledChecks(originals map[string]int64) []check {
 	return []check{
-		crInt(rabbitmqClusterGVK, "rabbit", 1, "spec", "replicas"),
+		crInt(rabbitmqClusterGVK, "rabbit", active.rabbit, "spec", "replicas"),
 		crAnnotation(rabbitmqClusterGVK, "rabbit", originalReplicas, ""),
 
 		crAnnotation(elasticsearchGVK, "search", eckPause, "false"),
 		stsAt("search-es-default", originals["search-es-default"]),
 
-		crInt(redisReplicationGVK, "redis-replication", 2, "spec", "clusterSize"),
-		crInt(redisSentinelGVK, "redis-sentinel", 3, "spec", "clusterSize"),
+		crInt(redisReplicationGVK, "redis-replication", active.redis, "spec", "clusterSize"),
+		crInt(redisSentinelGVK, "redis-sentinel", active.sentinel, "spec", "clusterSize"),
 		stsAt("redis-sentinel-sentinel", originals["redis-sentinel-sentinel"]),
 
 		crAnnotation(cnpgClusterGVK, "pg", cnpgHibernation, "off"),
 
-		crInt(mongoDBCommunityGVK, "mongo", 1, "spec", "members"),
+		crInt(mongoDBCommunityGVK, "mongo", active.mongo, "spec", "members"),
 		stsAt("mongo", originals["mongo"]),
 
 		deploymentAt("web", 2),
@@ -705,9 +718,9 @@ func downscalerLogs(ctx context.Context, t *testing.T, pod string) string {
 
 func annotateNamespace(ctx context.Context, t *testing.T, annotations map[string]any) {
 	t.Helper()
-	t.Logf("action: namespace %s: %s", envNamespace, describeAnnotations(annotations))
-
-	require.NoError(t, patchNamespaceAnnotations(ctx, annotations))
+	doAction(t, "namespace "+envNamespace+": "+describeAnnotations(annotations), func() error {
+		return patchNamespaceAnnotations(ctx, annotations)
+	})
 }
 
 // patchNamespaceAnnotations sets each annotation, or removes it when its value is nil.

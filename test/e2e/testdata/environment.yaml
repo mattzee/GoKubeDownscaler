@@ -95,6 +95,8 @@ spec:
       roles:
         - { name: clusterAdmin, db: admin }
         - { name: userAdminAnyDatabase, db: admin }
+        # The e2e data check writes a marker document here.
+        - { name: readWrite, db: e2e }
       scramCredentialsSecretName: mongo-admin-scram
 ---
 # A plain Deployment, to show built-in scaling still works alongside definitions

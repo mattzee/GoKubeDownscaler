@@ -1,0 +1,13 @@
+# kind cluster for .github/workflows/e2e.yaml.
+#
+# A GitHub runner has 4 CPUs and every kind node reports all of them. On one
+# node the operators and sample workloads request 3.98 of the 4 CPUs (the
+# MongoDB and Redis operators and mongod alone ask for 2), so the downscaler
+# pod stays Pending with "Insufficient cpu". A worker node doubles the CPU the
+# scheduler can hand out; the containers still share the runner's real CPUs,
+# which they barely use.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker

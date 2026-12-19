@@ -18,11 +18,6 @@ Run the commands from the repository root, in order.
 - [5.
   Tear down](#5-tear-down)
 
-The [`Makefile`](Makefile) here is a different path: it deploys through Argo CD
-and expects Argo CD, Gitea and a registry to be installed already.
-This README
-needs none of those.
-
 ## 0. Prerequisites
 
 Install these however you prefer:
@@ -269,18 +264,138 @@ The deployment name follows the chart's fullname; `kubectl -n downscaler get dep
 These are the steps `TestDownscaler` in
 [`test/e2e/downscaler_test.go`](../../test/e2e/downscaler_test.go) runs, in the
 same order.
-Run them by hand here, or run them all with Go:
+Run them all with Go (4.0), or one at a time by hand (4.1 onwards).
+
+### 4.0 Run the whole suite with Go
+
+You only need the tools from section 0.
+The suite does sections 2 and 3b itself, then
+runs every check in 4.1 to 4.5.
+Before the downscale it also writes a marker into each service (a queue message in RabbitMQ, a document in Elasticsearch,
+a key in Redis, a row in Postgres, a document in MongoDB) and checks that every
+member still has it after the upscale.
+
+From the repository root:
 
 ```bash
-go test -tags e2e -v -timeout 60m ./test/e2e/...
+kubectl config use-context docker-desktop
+go test -tags e2e -v -timeout 75m ./test/e2e/...
 ```
 
-The Go suite does sections 2 and 3b itself first.
-On a cluster already set up
-from them, skip that with `E2E_SKIP_SETUP=1`; `E2E_TEARDOWN=1` removes everything
-afterwards.
-The Go suite runs the downscaler as in 3b, so the health checks in
-4.2 need 3b; the rest also works with 3a.
+It refuses to run unless the current context is `docker-desktop` or a `kind-*`
+cluster, so it cannot touch a shared cluster by mistake.
+The first run downloads
+every operator and image, so allow 15 to 20 minutes.
+Later runs take about 8 minutes.
+
+#### Profiles: single or HA
+
+The tests are the same in both profiles.
+Only the number of copies of each service changes:
+
+| Service                                 | `single` (default)           | `ha`                                |
+| --------------------------------------- | ---------------------------- | ----------------------------------- |
+| RabbitMQ (`rabbit`)                     | 1 node, 512Mi                | 3 nodes, 384Mi each                 |
+| Elasticsearch (`search`)                | 1 node, 2Gi                  | 3 nodes, 1Gi each                   |
+| Redis replication (`redis-replication`) | 2 pods (1 master, 1 replica) | 3 pods (1 master, 2 replicas)       |
+| Redis Sentinel (`redis-sentinel`)       | 3 sentinels                  | 3 sentinels                         |
+| Postgres (`pg`)                         | 1 instance                   | 3 instances (1 primary, 2 standbys) |
+| MongoDB (`mongo`)                       | 1 member                     | 3 members (a replica set)           |
+| Deployments (`web`, `web-excluded`)     | 2 and 1 replicas             | 2 and 1 replicas                    |
+
+The sample workloads for each profile are in
+[`test/e2e/testdata/environment.yaml`](../../test/e2e/testdata/environment.yaml) and
+[`test/e2e/testdata/environment-ha.yaml`](../../test/e2e/testdata/environment-ha.yaml).
+
+Use `single` for a quick check of a change.
+Use `ha` before a release, or after any change to how a service with several
+copies is scaled.
+With three copies, every service has to elect a leader or primary again after
+the upscale, and the copies that were not leading have to catch up.
+The data check then reads the marker from every copy, so a copy that came back
+with old data fails the run.
+
+To run the HA profile:
+
+```bash
+E2E_PROFILE=ha go test -tags e2e -v -timeout 75m ./test/e2e/...
+```
+
+The `downscaler-e2e` namespace is labelled with the profile it was set up for.
+A namespace cannot be changed from one profile to the other in place, because
+some operators (RabbitMQ among them) refuse to shrink a cluster.
+So if you switch profile, the suite deletes the namespace and builds it again
+from scratch.
+`E2E_SKIP_SETUP=1` is refused when the profile has changed.
+
+The HA profile asks for as little memory as each service allows, but it still
+needs at least 8 GB given to Docker Desktop
+(Settings, Resources, Memory).
+
+#### Settings
+
+| Variable              | Effect                                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `E2E_PROFILE`         | `single` (default) or `ha`, see above                                                                     |
+| `E2E_SKIP_SETUP=1`    | reuse what the last run installed and go straight to the tests; refused if the profile has changed        |
+| `E2E_TEARDOWN=1`      | remove everything the run installed when it finishes                                                      |
+| `E2E_DOWNSCALER_LOGS` | also show the downscaler's own log: `info` for scale actions, warnings and errors, `debug` for every line |
+| `E2E_LOG_FILE`        | where to write the copy of the output (default `test/e2e/e2e.log`)                                        |
+
+For example, to rerun only the tests against a cluster that is already set up,
+with the downscaler's scale actions shown:
+
+```bash
+E2E_SKIP_SETUP=1 E2E_DOWNSCALER_LOGS=info go test -tags e2e -v -timeout 75m ./test/e2e/...
+```
+
+#### Following a run
+
+Everything prints to the terminal, and a copy with a time on every line goes to
+`test/e2e/e2e.log`.
+The log from the run before is kept as `e2e.prev.log`.
+To follow a run from a second terminal:
+
+```bash
+tail -n 40 -F test/e2e/e2e.log
+```
+
+To watch the pods start and stop while it runs:
+
+```bash
+kubectl get pods -A -w -o wide
+```
+
+Each step in the output says what was asked of the cluster and whether it
+worked:
+
+```text
+do:   namespace downscaler-e2e: remove downscaler/force-uptime, set downscaler/force-downtime=true
+      done
+      ran in pod pg-1: psql ...
+      answered: e2e-1797654584
+```
+
+A failed step prints `FAILED:` followed by the error the cluster returned.
+Passwords read from Secrets are masked as `***` in all output.
+
+When the run ends, `test/e2e/e2e-report.md` lists every check with what it saw
+and every scale action the downscaler logged.
+Git ignores the log files and the report.
+
+#### Running by hand instead
+
+On a cluster set up by hand from sections 2 and 3b, run the suite with
+`E2E_SKIP_SETUP=1`.
+The health checks in 4.2 need the downscaler running in the
+cluster as in 3b; the rest of section 4 also works with 3a.
+
+CI runs the same suite on a kind cluster:
+[`.github/workflows/e2e.yaml`](../../.github/workflows/e2e.yaml) runs on pull
+requests and pushes that touch the controller, chart or tests, and can be started
+by hand from the Actions tab.
+The evidence report goes to the job summary, and `e2e.log` and
+`e2e-report.md` are kept as the `e2e-output` artifact.
 
 A snapshot of everything the tests look at:
 
