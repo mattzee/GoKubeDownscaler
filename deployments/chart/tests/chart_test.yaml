@@ -1,0 +1,51 @@
+suite: chart-wide
+templates:
+  - deployment.yaml
+  - serviceaccount.yaml
+  - configmap.yaml
+  - clusterrole.yaml
+  - leaserole.yaml
+  - role.yaml
+release:
+  name: gkd
+  namespace: downscaler
+tests:
+  - it: labels every object with the recommended labels
+    asserts:
+      - equal: { path: 'metadata.labels["app.kubernetes.io/instance"]', value: gkd }
+      - equal: { path: 'metadata.labels["app.kubernetes.io/name"]', value: go-kube-downscaler }
+      - equal: { path: 'metadata.labels["app.kubernetes.io/part-of"]', value: go-kube-downscaler }
+    templates: [deployment.yaml, serviceaccount.yaml, configmap.yaml, clusterrole.yaml]
+
+  - it: keeps the selector on the application label
+    template: deployment.yaml
+    asserts:
+      - equal: { path: spec.selector.matchLabels, value: { application: gkd-go-kube-downscaler } }
+      - equal: { path: 'spec.template.metadata.labels["app.kubernetes.io/component"]', value: controller }
+
+  - it: meets the restricted Pod Security Standard
+    template: deployment.yaml
+    asserts:
+      - equal: { path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault }
+      - equal: { path: spec.template.spec.securityContext.runAsNonRoot, value: true }
+
+  - it: renders no lease Role with one replica
+    template: leaserole.yaml
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: renders the lease Role with two replicas
+    template: leaserole.yaml
+    set:
+      replicaCount: 2
+    asserts:
+      - hasDocuments: { count: 2 }
+
+  - it: creates only namespaced RBAC in constrained mode
+    set:
+      constrainedNamespaces: [team-a, team-b]
+    asserts:
+      - hasDocuments: { count: 0 }
+        template: clusterrole.yaml
+      - hasDocuments: { count: 4 }
+        template: role.yaml

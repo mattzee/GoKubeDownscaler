@@ -1,0 +1,97 @@
+suite: webhook
+templates:
+  - webhookdeployment.yaml
+  - mutatingwebhookconfiguration.yaml
+  - webhookclusterrole.yaml
+  - webhookrole.yaml
+  - webhookservicemonitor.yaml
+  - configmap.yaml
+release:
+  name: gkd
+  namespace: downscaler
+set:
+  webhookController.enabled: true
+  webhookController.image.tag: test
+tests:
+  - it: keeps the old configuration name and doesn't pass the new flags by default
+    asserts:
+      - equal: { path: metadata.name, value: webhook.kube-downscaler.k8s }
+        template: mutatingwebhookconfiguration.yaml
+      - notContains: { path: 'spec.template.spec.containers[0].args', content: --mutating-webhook-name=webhook.kube-downscaler.k8s }
+        template: webhookdeployment.yaml
+      - notContains: { path: 'spec.template.spec.containers[0].args', content: --webhook-port=443 }
+        template: webhookdeployment.yaml
+      - contains: { path: 'rules[2].resourceNames', content: webhook.kube-downscaler.k8s }
+        template: webhookclusterrole.yaml
+        documentIndex: 0
+
+  - it: passes a custom configuration name to the webhook and its ClusterRole
+    set:
+      webhookController.mutatingWebhookConfiguration.name: second.kube-downscaler.k8s
+    asserts:
+      - equal: { path: metadata.name, value: second.kube-downscaler.k8s }
+        template: mutatingwebhookconfiguration.yaml
+      - contains: { path: 'spec.template.spec.containers[0].args', content: --mutating-webhook-name=second.kube-downscaler.k8s }
+        template: webhookdeployment.yaml
+      - contains: { path: 'rules[2].resourceNames', content: second.kube-downscaler.k8s }
+        template: webhookclusterrole.yaml
+        documentIndex: 0
+
+  - it: listens on a custom port behind the Service
+    template: webhookdeployment.yaml
+    set:
+      webhookController.port: 9443
+    asserts:
+      - contains: { path: 'spec.template.spec.containers[0].args', content: --webhook-port=9443 }
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: { name: https, containerPort: 9443, protocol: TCP }
+
+  - it: meets the restricted Pod Security Standard
+    template: webhookdeployment.yaml
+    asserts:
+      - equal: { path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault }
+      - equal: { path: spec.template.spec.securityContext.runAsNonRoot, value: true }
+      - equal: { path: 'spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation', value: false }
+      - equal: { path: 'spec.template.spec.containers[0].securityContext.capabilities.drop', value: [ALL] }
+
+  - it: uses its own pod security context when set
+    template: webhookdeployment.yaml
+    set:
+      webhookController.podSecurityContext: { runAsNonRoot: true, runAsUser: 2000, seccompProfile: { type: RuntimeDefault } }
+    asserts:
+      - equal: { path: spec.template.spec.securityContext.runAsUser, value: 2000 }
+
+  - it: skips the namespace Role with cert-manager
+    template: webhookrole.yaml
+    set:
+      webhookController.certManager.enabled: true
+    asserts:
+      - hasDocuments: { count: 0 }
+
+  - it: grants events for cert rotation leader election
+    template: webhookrole.yaml
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content: { apiGroups: [""], resources: [events], verbs: [create, patch] }
+
+  - it: refuses a PodMonitor and a ServiceMonitor together
+    template: webhookservicemonitor.yaml
+    set:
+      metrics.enabled: true
+      webhookController.podMonitor.enabled: true
+      webhookController.serviceMonitor.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: both scrape the webhook
+
+  - it: excludes the release namespace and kube-system by default
+    asserts:
+      - equal: { path: data.EXCLUDE_NAMESPACES, value: 'downscaler,kube-system' }
+        template: configmap.yaml
+      - equal:
+          path: webhooks[0].namespaceSelector.matchExpressions[0].values
+          value: [downscaler, kube-system]
+        template: mutatingwebhookconfiguration.yaml
