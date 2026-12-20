@@ -19,6 +19,8 @@ spec:
     metadata:
       labels:
         {{- include "go-kube-downscaler.webhookController.selectorLabels" . | nindent 8 }}
+        {{- include "go-kube-downscaler.standardLabels" . | nindent 8 }}
+        app.kubernetes.io/component: webhook
         {{- with .Values.webhookController.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

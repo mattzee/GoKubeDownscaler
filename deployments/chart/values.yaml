@@ -140,8 +140,8 @@ podLabels: {}
 
 # commonLabels are added to every resource that carries the chart's standard labels
 # (e.g. the Deployments, PodDisruptionBudgets, PodMonitors, webhook Service and certificates).
-# Keys used by the chart itself (helm.sh/chart, application, app.kubernetes.io/version,
-# app.kubernetes.io/managed-by) are ignored. Use podLabels for labels on the pods.
+# Keys used by the chart itself (helm.sh/chart, application and the app.kubernetes.io/ name, instance,
+# part-of, version and managed-by labels) are ignored. Use podLabels for labels on the pods.
 commonLabels: {}
 
 extraEnv: []

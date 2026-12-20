@@ -4,6 +4,8 @@ kind: Role
 metadata:
   name: {{ include "go-kube-downscaler.fullname" . }}-lease-role
   namespace:  {{ .Release.Namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 rules:
 - apiGroups:
     - coordination.k8s.io
@@ -22,6 +24,8 @@ kind: RoleBinding
 metadata:
   name: {{ include "go-kube-downscaler.fullname" . }}-lease-rolebinding
   namespace:  {{ .Release.Namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "go-kube-downscaler.serviceAccountName" . }}

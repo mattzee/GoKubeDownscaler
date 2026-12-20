@@ -54,13 +54,24 @@ Common labels
 {{- define "go-kube-downscaler.labels" -}}
 helm.sh/chart: {{ include "go-kube-downscaler.chart" . }}
 {{ include "go-kube-downscaler.selectorLabels" . }}
+{{ include "go-kube-downscaler.standardLabels" . }}
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
-{{- with omit .Values.commonLabels "helm.sh/chart" "application" "app.kubernetes.io/version" "app.kubernetes.io/managed-by" }}
+{{- with omit .Values.commonLabels "helm.sh/chart" "application" "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/part-of" "app.kubernetes.io/version" "app.kubernetes.io/managed-by" }}
 {{ toYaml . }}
 {{- end }}
+{{- end }}
+
+{{/*
+Recommended Kubernetes labels (https://kubernetes.io/docs/concepts/overview/working-with-objects/common-labels/).
+They are not part of any selector, because Deployment selectors can't change on upgrade.
+*/}}
+{{- define "go-kube-downscaler.standardLabels" -}}
+app.kubernetes.io/name: {{ default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/part-of: go-kube-downscaler
 {{- end }}
 
 {{/*

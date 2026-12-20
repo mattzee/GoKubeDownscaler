@@ -7,6 +7,8 @@ apiVersion: admissionregistration.k8s.io/v1beta1
 kind: MutatingAdmissionPolicy
 metadata:
   name: prevent-downscaler-reserved-annotations
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 spec:
   matchConstraints:
     resourceRules:
@@ -101,6 +103,8 @@ apiVersion: admissionregistration.k8s.io/v1beta1
 kind: MutatingAdmissionPolicyBinding
 metadata:
   name: prevent-downscaler-reserved-annotations-binding
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 spec:
   policyName: prevent-downscaler-reserved-annotations
   matchResources:

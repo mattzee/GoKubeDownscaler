@@ -92,6 +92,7 @@ spec:
       labels:
         {{- /* Its own label set, so the controller's PodDisruptionBudget and PodMonitor don't select this pod */}}
         application: {{ $name }}
+        {{- include "go-kube-downscaler.standardLabels" . | nindent 8 }}
         app.kubernetes.io/component: crd-upgrade
     spec:
       serviceAccountName: {{ $name }}

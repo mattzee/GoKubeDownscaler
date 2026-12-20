@@ -3,6 +3,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: {{ include "go-kube-downscaler.webhookController.fullname" . }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 rules:
 {{- if (not .Values.webhookController.certManager.enabled) }}
 {{ include "go-kube-downscaler.webhookController.clusterwide-and-webhook.permissions" . }}
@@ -17,6 +19,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: {{ include "go-kube-downscaler.webhookController.fullname" . }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole

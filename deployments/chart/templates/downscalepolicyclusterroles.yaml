@@ -4,6 +4,7 @@ kind: ClusterRole
 metadata:
   name: {{ include "go-kube-downscaler.fullname" . }}-downscalepolicy-edit
   labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
     rbac.authorization.k8s.io/aggregate-to-admin: "true"
     rbac.authorization.k8s.io/aggregate-to-edit: "true"
 rules:
@@ -26,6 +27,7 @@ kind: ClusterRole
 metadata:
   name: {{ include "go-kube-downscaler.fullname" . }}-downscalepolicy-view
   labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
     rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
 - apiGroups:

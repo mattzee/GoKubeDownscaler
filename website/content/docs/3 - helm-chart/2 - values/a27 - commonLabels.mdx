@@ -10,12 +10,17 @@ keywords: [commonLabels, labels]
 
 # commonLabels
 
-The `commonLabels` value is a map of labels added to resources that use the chart's standard labels.
-This includes resources such as Deployments, PodDisruptionBudgets, PodMonitors, webhook Services,
-and certificates.
+The `commonLabels` value is a map of labels added to every resource the chart creates,
+including its RBAC objects, ServiceAccounts and ConfigMap.
 
-The chart ignores the `helm.sh/chart`, `application`, `app.kubernetes.io/version`, and
-`app.kubernetes.io/managed-by` keys so its own label values cannot be overridden.
+Every resource also carries the [recommended Kubernetes labels](https://kubernetes.io/docs/concepts/overview/working-with-objects/common-labels/):
+`app.kubernetes.io/name`, `app.kubernetes.io/instance`, `app.kubernetes.io/part-of`, `app.kubernetes.io/version`
+and `app.kubernetes.io/managed-by`.
+Pods also get `app.kubernetes.io/component`, set to `controller`, `webhook` or `crd-upgrade`.
+The Deployments still select their pods with the `application` label, because a Deployment's selector can't change on upgrade.
+
+The chart ignores `commonLabels` keys it sets itself (`helm.sh/chart`, `application` and the `app.kubernetes.io/` labels above),
+so its own label values can't be overridden.
 Consider using [`podLabels`](ref:docs-helm-pod-labels) instead if you only need labels on pods.
 
 A common use case for `commonLabels` is adding cost-allocation labels, such as a team or cost-center

@@ -7,6 +7,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: block-downscaler-reserved-annotations
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 spec:
   matchConstraints:
     resourceRules:
@@ -67,6 +69,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: block-downscaler-reserved-annotations-binding
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 spec:
   policyName: block-downscaler-reserved-annotations
   validationActions: {{ .Values.annotationsCompliance.validationActions }}
