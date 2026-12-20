@@ -92,12 +92,21 @@ func helmInstall(name, chart, version, namespace string, settings ...string) err
 		refreshedRepos[repo] = true
 	}
 
+	existed, err := namespaceExists(context.Background(), namespace)
+	if err != nil {
+		return err
+	}
+
 	args := []string{"upgrade", "--install", name, chart, "--version", version, "-n", namespace, "--create-namespace", "--wait"}
 	for _, setting := range settings {
 		args = append(args, "--set", setting)
 	}
 
-	return helm(args...)
+	if err := helm(args...); err != nil {
+		return err
+	}
+
+	return markCreated(context.Background(), namespace, existed)
 }
 
 // helmChangeNeeded says why the release needs installing or upgrading, or
@@ -197,8 +206,17 @@ func installRabbitMQOperator(ctx context.Context) error {
 		progress("RabbitMQ operator runs %s; installing %s", image, rabbitmqVersion)
 	}
 
-	return applyURL(ctx,
-		"https://github.com/rabbitmq/cluster-operator/releases/download/"+rabbitmqVersion+"/cluster-operator.yml")
+	existed, err := namespaceExists(ctx, "rabbitmq-system")
+	if err != nil {
+		return err
+	}
+
+	if err := applyURL(ctx,
+		"https://github.com/rabbitmq/cluster-operator/releases/download/"+rabbitmqVersion+"/cluster-operator.yml"); err != nil {
+		return err
+	}
+
+	return markCreated(ctx, "rabbitmq-system", existed)
 }
 
 // flattenValues turns nested chart values into "a.b.c" keys, the form --set uses.

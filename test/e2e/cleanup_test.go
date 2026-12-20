@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -33,37 +34,53 @@ var stopOutputCopy = func() {}
 // stops scaling, then the services and their storage, which hold several GB of
 // memory. cert-manager and the operators stay for the next run and for other
 // tools on the cluster; E2E_TEARDOWN=1 removes those too.
-func cleanUpAfterRun() {
+func cleanUpAfterRun() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*removeTimeout)
 	defer cancel()
 
-	removeDownscaler(ctx)
+	var errs []error
+
+	if err := removeDownscaler(ctx); err != nil {
+		progress("could not remove the downscaler: %v", err)
+		errs = append(errs, err)
+	}
 
 	if err := removeServices(ctx, active.namespaceFile); err != nil {
 		progress("could not remove the services: %v", err)
+		errs = append(errs, fmt.Errorf("remove the services: %w", err))
 	}
+
+	return errors.Join(errs...)
 }
 
-// removeDownscaler uninstalls the downscaler and removes its namespace.
-func removeDownscaler(ctx context.Context) {
-	if _, err := helmOutput("status", release, "-n", downscalerNamespace); err == nil {
+// removeDownscaler uninstalls the suite's downscaler release, and removes its
+// namespace when the suite created it. A release or namespace someone else
+// installed stays, also when setup stopped before installing anything.
+func removeDownscaler(ctx context.Context) error {
+	owner, err := downscalerRelease()
+	if err != nil {
+		return err
+	}
+
+	if owner == suiteRelease {
 		progress("removing the downscaler, so it stops scaling services after the run")
 
 		if err := helm("uninstall", release, "-n", downscalerNamespace, "--wait", "--timeout=2m"); err != nil {
-			progress("could not remove the downscaler: %v", err)
-			return
+			return fmt.Errorf("uninstall %s: %w", release, err)
 		}
 	}
 
-	err := k8s.kube.CoreV1().Namespaces().Delete(ctx, downscalerNamespace, metav1.DeleteOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		progress("could not remove the %s namespace: %v", downscalerNamespace, err)
-		return
+	ours, err := createdBySuite(ctx, downscalerNamespace)
+	if err != nil || !ours {
+		return err
 	}
 
-	if err := waitForNamespaceGone(ctx, downscalerNamespace); err != nil {
-		progress("%v", err)
+	err = k8s.kube.CoreV1().Namespaces().Delete(ctx, downscalerNamespace, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("remove the %s namespace: %w", downscalerNamespace, err)
 	}
+
+	return waitForNamespaceGone(ctx, downscalerNamespace)
 }
 
 // removeServices deletes the services in a profile's file, then their storage,
@@ -191,7 +208,11 @@ func cleanUpOnStop() func() {
 		select {
 		case sig := <-signals:
 			progress("stopped (%s); cleaning up before exiting", sig)
-			cleanUpAfterRun()
+
+			if err := cleanUpAfterRun(); err != nil {
+				fmt.Fprintln(os.Stderr, "e2e cleanup:", err)
+			}
+
 			progress("finished with exit code %d", exitStopped)
 			stopOutputCopy()
 			os.Exit(exitStopped)

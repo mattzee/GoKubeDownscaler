@@ -113,7 +113,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func run(m *testing.M) int {
+func run(m *testing.M) (code int) { //nolint:nonamedreturns // the deferred cleanup can fail the run
 	var err error
 
 	if err = selectProfile(); err != nil {
@@ -136,8 +136,9 @@ func run(m *testing.M) int {
 	if os.Getenv("E2E_SKIP_SETUP") != "1" {
 		// This run installs the downscaler and the services, so it removes them
 		// again at the end, also when the run is stopped. Deferred first, so it
-		// runs last: after the log streams below have stopped.
-		defer cleanUpAfterRun()
+		// runs last: after the log streams below have stopped. A cleanup that
+		// fails the run, so nothing is left behind unnoticed.
+		defer func() { code = failIfPassed(code, "e2e cleanup", cleanUpAfterRun()) }()
 
 		stopWatching := cleanUpOnStop()
 		defer stopWatching()
@@ -168,12 +169,28 @@ func run(m *testing.M) int {
 
 	go followDownscalerLogs(logsCtx, os.Getenv("E2E_DOWNSCALER_LOGS"))
 
-	code := m.Run()
+	code = m.Run()
 
 	stopLogs()
 
 	if os.Getenv("E2E_TEARDOWN") == "1" {
-		tearDown()
+		code = failIfPassed(code, "e2e teardown", tearDown())
+	}
+
+	return code
+}
+
+// failIfPassed reports an error from a step after the tests, and fails a run
+// that had passed, so nothing is left behind unnoticed.
+func failIfPassed(code int, step string, err error) int {
+	if err == nil {
+		return code
+	}
+
+	fmt.Fprintln(os.Stderr, step+":", err)
+
+	if code == 0 {
+		return 1
 	}
 
 	return code
@@ -362,7 +379,23 @@ func deployDownscaler(ctx context.Context) error {
 		return err
 	}
 
-	err := helm("upgrade", "--install", release, filepath.Join(repoRoot, "deployments", "chart"),
+	// Never take over a downscaler someone installed themselves.
+	owner, err := downscalerRelease()
+	if err != nil {
+		return err
+	}
+
+	if owner == otherRelease {
+		return fmt.Errorf("release %s in namespace %s %w; remove it or run with E2E_SKIP_SETUP=1 to test against it",
+			release, downscalerNamespace, errNotSuites)
+	}
+
+	existed, err := namespaceExists(ctx, downscalerNamespace)
+	if err != nil {
+		return err
+	}
+
+	err = helm("upgrade", "--install", release, filepath.Join(repoRoot, "deployments", "chart"),
 		"-n", downscalerNamespace, "--create-namespace",
 		"--set", "includedResources={"+strings.Join(resources, ",")+"}",
 		"--set", "constrainedNamespaces={"+testNamespace+"}",
@@ -372,6 +405,10 @@ func deployDownscaler(ctx context.Context) error {
 		"--set", "extraArguments={--interval="+scanInterval.String()+",--debug,--grace-period=0}",
 		"--wait", "--timeout=5m")
 	if err != nil {
+		return err
+	}
+
+	if err := markCreated(ctx, downscalerNamespace, existed); err != nil {
 		return err
 	}
 
@@ -467,13 +504,18 @@ func buildLocalImage(ref string) error {
 	return command("docker", "buildx", "build", "--load", "--progress=plain", "-t", ref, dir)
 }
 
-func tearDown() {
+// tearDown removes the test namespace, then cert-manager and the operators,
+// but only those whose namespace this suite created: anything that was
+// already in the cluster stays. Every failure is reported.
+func tearDown() error {
 	progress("teardown")
 
-	for _, args := range [][]string{
-		{"delete", "namespace", testNamespace, "--wait=true", "--timeout=10m"},
-	} {
-		_ = kubectl(args...)
+	ctx := context.Background()
+
+	errs := []error{}
+
+	if err := kubectl("delete", "namespace", testNamespace, "--ignore-not-found", "--wait=true", "--timeout=10m"); err != nil {
+		errs = append(errs, fmt.Errorf("delete namespace %s: %w", testNamespace, err))
 	}
 
 	for _, r := range []struct{ release, namespace string }{
@@ -484,11 +526,47 @@ func tearDown() {
 		{"elastic-operator", "elastic-system"},
 		{"cert-manager", "cert-manager"},
 	} {
-		_ = helm("uninstall", r.release, "-n", r.namespace)
-		_ = kubectl("delete", "namespace", r.namespace, "--wait=false")
+		errs = append(errs, removeIfSuites(ctx, r.release, r.namespace))
 	}
 
-	_ = kubectl("delete", "-f",
+	errs = append(errs, removeRabbitMQOperatorIfSuites(ctx))
+
+	return errors.Join(errs...)
+}
+
+// removeIfSuites uninstalls a release and deletes its namespace, when this
+// suite created the namespace.
+func removeIfSuites(ctx context.Context, name, namespace string) error {
+	ours, err := createdBySuite(ctx, namespace)
+	if err != nil {
+		return err
+	}
+
+	if !ours {
+		progress("leaving %s in %s: the e2e suite didn't install it", name, namespace)
+		return nil
+	}
+
+	return errors.Join(
+		helm("uninstall", name, "-n", namespace, "--ignore-not-found"),
+		kubectl("delete", "namespace", namespace, "--ignore-not-found", "--wait=false"),
+	)
+}
+
+// removeRabbitMQOperatorIfSuites removes the RabbitMQ operator, when this suite
+// created its namespace.
+func removeRabbitMQOperatorIfSuites(ctx context.Context) error {
+	ours, err := createdBySuite(ctx, "rabbitmq-system")
+	if err != nil {
+		return err
+	}
+
+	if !ours {
+		progress("leaving the RabbitMQ operator: the e2e suite didn't install it")
+		return nil
+	}
+
+	return kubectl("delete", "--ignore-not-found", "-f",
 		"https://github.com/rabbitmq/cluster-operator/releases/download/"+rabbitmqVersion+"/cluster-operator.yml")
 }
 
