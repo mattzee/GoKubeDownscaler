@@ -377,14 +377,23 @@ func TestDefinitionRegistry(t *testing.T) {
 	}
 
 	sentinel := "redis.redis.opstreelabs.in/v1beta2"
-	assert.False(t, isManagedByOwnerReference(owned(sentinel, "RedisSentinel")),
-		"a defined owner that isn't included leaves its StatefulSets to the statefulsets scaler")
+	assert.True(t, isManagedByOwnerReference(owned(sentinel, "RedisSentinel")),
+		"a defined owner that isn't included still keeps the statefulsets scaler off its StatefulSets, "+
+			"which carry annotations the operator copied and never removes")
 
 	assert.Empty(t, RegisterDefinitions(list, append(included, "RedisSentinels")))
 	assert.True(t, isManagedByOwnerReference(owned(sentinel, "RedisSentinel")),
 		"an included defined owner scales its StatefulSets itself")
 	assert.False(t, isManagedByOwnerReference(owned("example.com/v1", "RedisSentinel")),
 		"a defined owner is matched by group as well as kind")
+
+	loaded := registeredDefinitions.Load()
+	registeredDefinitions.Store(nil)
+	assert.True(t, isManagedByOwnerReference(owned(sentinel, "RedisSentinel")),
+		"before the definitions load, a custom resource owner may be defined, so its StatefulSets are left alone")
+	assert.False(t, isManagedByOwnerReference(owned("apps/v1", "ReplicaSet")),
+		"an apps owner is never mistaken for a definition")
+	registeredDefinitions.Store(loaded)
 
 	workload, err := ParseWorkloadFromRawObject("redis.redis.opstreelabs.in", "RedisSentinel", "redissentinel",
 		[]byte(`{"apiVersion":"redis.redis.opstreelabs.in/v1beta2","kind":"RedisSentinel","metadata":{"name":"s","namespace":"default"}}`))

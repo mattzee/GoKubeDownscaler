@@ -380,8 +380,11 @@ func isSupportedOwnerKind(kind string) bool {
 	return supported
 }
 
-// isDefinedOwner checks whether the owner is a kind described by a workload definition that is in
-// includedResources. Only then does the owner scale it; otherwise the workload is left to its own scaler.
+// isDefinedOwner checks whether the owner is a kind described by a registered workload definition, whether or
+// not it is in includedResources, the same as the built-in owner kinds. Operators such as RabbitMQ and Redis copy
+// the downscaler's annotations onto the StatefulSets they run and never remove them, so scaling those
+// StatefulSets directly would fight the operator. Until the definitions have loaded, any owner from an API group
+// other than the core and apps groups counts, since it may turn out to be defined.
 // It matches on group and kind, since definitions can share a kind name across operators (e.g. "Cluster").
 func isDefinedOwner(ownerReference *metav1.OwnerReference) bool {
 	groupVersion, err := schema.ParseGroupVersion(ownerReference.APIVersion)
@@ -389,13 +392,15 @@ func isDefinedOwner(ownerReference *metav1.OwnerReference) bool {
 		return false
 	}
 
-	def := definitionByGroupKind(groupVersion.Group, ownerReference.Kind)
+	if registeredDefinitions.Load() == nil {
+		return groupVersion.Group != "" && groupVersion.Group != "apps"
+	}
 
-	return def != nil && isIncludedDefinition(def)
+	return definitionByGroupKind(groupVersion.Group, ownerReference.Kind) != nil
 }
 
 // isManagedByOwnerReference checks if the workload is controlled by an owner the downscaler scales instead:
-// a supported built-in kind (whether or not it is included), or an included workload definition.
+// a supported built-in kind or a registered workload definition, whether or not it is included.
 func isManagedByOwnerReference(workload Workload) bool {
 	for _, ownerReference := range workload.GetOwnerReferences() {
 		if ownerReference.Controller == nil || !*ownerReference.Controller {

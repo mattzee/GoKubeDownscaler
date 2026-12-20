@@ -196,18 +196,6 @@ func definitionByResource(resource string) *definitions.Definition {
 	return registry.byResource[resource]
 }
 
-// isIncludedDefinition reports whether the definition's resource is in includedResources.
-func isIncludedDefinition(def *definitions.Definition) bool {
-	registry := registeredDefinitions.Load()
-	if registry == nil {
-		return false
-	}
-
-	_, included := registry.included[def.Resource]
-
-	return included
-}
-
 func definitionByGroupKind(group, kind string) *definitions.Definition {
 	registry := registeredDefinitions.Load()
 	if registry == nil {
