@@ -23,10 +23,18 @@ podSecurityContext:
   runAsUser: 1000
   fsGroup: 1000
   supplementalGroups: [1000]
+  seccompProfile:
+    type: RuntimeDefault
 ```
 
 :::
 
 In this field you can customize privilege and access control settings for the GoKubeDownscaler Pod.
+The webhook pods use it too, unless you set `webhookController.podSecurityContext`.
+
+Together with the container [`securityContext`](ref:docs-helm-security-context), the defaults meet the
+[Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) `restricted` profile,
+so the chart installs into namespaces labeled `pod-security.kubernetes.io/enforce: restricted`.
+If you override `podSecurityContext`, keep `runAsNonRoot: true` and the `seccompProfile`, or the restricted profile rejects the pods.
 
 For more information on possible configuration you can reference [the official Kubernetes documentation](https://kubernetes.io/docs/tasks/configure-pod-container/security-context).

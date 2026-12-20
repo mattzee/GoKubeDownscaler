@@ -83,12 +83,15 @@ serviceAccount:
 
 priorityClassName: ""
 
+# The defaults meet the Pod Security Standards "restricted" profile
 podSecurityContext:
   runAsGroup: 1000
   runAsNonRoot: true
   runAsUser: 1000
   fsGroup: 1000
   supplementalGroups: [1000]
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   readOnlyRootFilesystem: true
@@ -255,6 +258,9 @@ webhookController:
   podLabels: {}
 
   extraEnv: []
+
+  # Pod-level security context for the webhook pods. When empty, the webhook uses the top-level podSecurityContext.
+  podSecurityContext: {}
 
   securityContext:
     readOnlyRootFilesystem: true

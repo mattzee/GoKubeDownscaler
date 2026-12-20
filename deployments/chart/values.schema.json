@@ -450,6 +450,7 @@
 		  "required": ["readinessProbe", "livenessProbe", "startupProbe"]
 		},
 		"resources": { "$ref": "#/$defs/resources" },
+		"podSecurityContext": { "$ref": "#/properties/podSecurityContext" },
 		"securityContext": { "$ref": "#/$defs/containerSecurityContext" },
 		"nodeSelector": { "$ref": "#/$defs/stringMap" },
 		"tolerations": {
