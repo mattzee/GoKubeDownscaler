@@ -59,7 +59,8 @@ aggregationRule:
   clusterRoleSelectors:
     - matchLabels:
         kube-downscaler.io/aggregate-to-downscaler: "true"
-rules: []
+# No rules here: Kubernetes fills them in from the matching ClusterRoles and owns
+# them, so setting them (even to []) makes a server-side apply conflict.
 {{- if .Values.constrainedNamespaces }}
 {{- range $namespace := .Values.constrainedNamespaces }}
 ---
