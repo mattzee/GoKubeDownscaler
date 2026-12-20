@@ -279,6 +279,8 @@ to also cover namespaces created later.
 
 - Type: boolean
 - Description: Enables automatic rotation of the TLS certificates used by the webhook server.
+  With more than one replica, the replicas elect a leader with a Lease named `<TLS Secret Name>-cert-rotation`.
+  Only the leader renews the certificate and writes the CA bundle; the other replicas wait until the kubelet mounts the certificate.
 - Default: false
 - Where to set: [CLI Scope](ref:docs-cli-scope#runtime-configuration)
 - Only works for component: Webhook
@@ -318,8 +320,19 @@ to also cover namespaces created later.
 - Type: string
 - Description: Sets the name of the MutatingWebhookConfiguration that [internal certificate rotation](#internal-cert-rotation)
   writes the CA bundle into.
-  The Helm Chart sets it to the name of the MutatingWebhookConfiguration it creates.
+  The Helm Chart passes it only when `webhookController.mutatingWebhookConfiguration.name` is set.
 - Default: `webhook.kube-downscaler.k8s`
+- Where to set: [CLI Scope](ref:docs-cli-scope#runtime-configuration)
+- Only works for component: Webhook
+
+### Webhook Port
+
+- Type: integer
+- Description: Sets the port the webhook server listens on.
+  Ports below 1024 only work as a non-root user when the container runtime allows unprivileged ports, which most do.
+  A port such as 9443 works everywhere.
+  The Helm Chart passes it only when `webhookController.port` is not 443.
+- Default: `443`
 - Where to set: [CLI Scope](ref:docs-cli-scope#runtime-configuration)
 - Only works for component: Webhook
 

@@ -1,0 +1,33 @@
+---
+title: webhookControllerPort
+id: webhookControllerPort
+globalReference: docs-helm-webhook-controller-port
+description: >
+  Learn how to set the port the GoKubeDownscaler Webhook container listens on using the
+  webhookControllerPort Helm chart value.
+keywords: [webhookControllerPort, port, 9443]
+---
+
+# webhookController.port
+
+The `webhookController.port` value sets the port the webhook container listens on.
+The webhook Service always listens on 443 and forwards to this port, so the API server doesn't need to know about it.
+
+:::info
+
+The default value of `webhookController.port` is:
+
+```yaml
+webhookController:
+  port: 443
+```
+
+:::
+
+The webhook runs as a non-root user with every Linux capability dropped.
+It can only bind port 443 because most container runtimes allow unprivileged processes to use low ports.
+If yours doesn't, the webhook fails to start with "permission denied".
+Set the port to 9443, which works everywhere.
+
+The chart passes the port to the webhook with [`--webhook-port`](ref:docs-runtime-configuration#webhook-port) only when it isn't 443,
+so the default also works with webhook images that don't have that flag yet.

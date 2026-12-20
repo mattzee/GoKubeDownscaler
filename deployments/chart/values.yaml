@@ -231,6 +231,10 @@ webhookController:
 
   priorityClassName: ""
 
+  # Port the webhook container listens on. The Service always listens on 443.
+  # 443 works when the container runtime allows unprivileged ports, which most do. 9443 works everywhere.
+  port: 443
+
   serviceAccount:
     create: true
     annotations: {}

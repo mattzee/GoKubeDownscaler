@@ -414,6 +414,7 @@
 		"replicaCount": { "type": "integer", "minimum": 0 },
 		"updateStrategy": { "type": "object", "additionalProperties": true },
 		"priorityClassName": { "type": "string" },
+		"port": { "type": "integer", "minimum": 1, "maximum": 65535 },
 		"serviceAccount": {
 		  "type": "object",
 		  "additionalProperties": false,

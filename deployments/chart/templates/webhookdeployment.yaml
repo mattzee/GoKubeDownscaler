@@ -47,6 +47,9 @@ spec:
           {{- toYaml . | nindent 10 }}
           {{- end }}
           - --include-resources={{ join "," .Values.includedResources }}
+          {{- if ne (int .Values.webhookController.port) 443 }}
+          - --webhook-port={{ .Values.webhookController.port }}
+          {{- end }}
           {{- if (not .Values.webhookController.certManager.enabled) }}
           - --internal-cert-rotation
           - --service-name={{ include "go-kube-downscaler.webhookController.fullname" . }}
@@ -74,7 +77,7 @@ spec:
           {{- end }}
           ports:
             - name: https
-              containerPort: 443
+              containerPort: {{ .Values.webhookController.port }}
               protocol: TCP
             - name: health
               containerPort: 8080

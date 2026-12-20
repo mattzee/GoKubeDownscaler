@@ -39,6 +39,7 @@ type serverConfig struct {
 const (
 	certDir                    = "/etc/webhook/tls"
 	defaultMutatingWebhookName = "webhook.kube-downscaler.k8s"
+	defaultWebhookPort         = 443
 	defaultCAName              = "KUBEDOWNSCALER"
 	defaultCAOrg               = "KUBEDOWNSCALERORG"
 	probeAddress               = ":8080"
@@ -90,13 +91,17 @@ func main() {
 	cfg := setupConfig(config.Kubeconfig)
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:         scheme,
-		LeaderElection: false,
+		Scheme: scheme,
+		// With internal cert rotation, only the leader rotates the certificate and injects the CA bundle.
+		// The other replicas load the certificate once the kubelet mounts the Secret.
+		LeaderElection:                config.EnableCertRotation,
+		LeaderElectionID:              config.CertSecretName + "-cert-rotation",
+		LeaderElectionReleaseOnCancel: true,
 		Metrics: server.Options{
 			BindAddress: bindAddress,
 		},
 		WebhookServer: webhook.NewServer(webhook.Options{
-			Port:    443,
+			Port:    config.WebhookPort,
 			CertDir: certDir,
 			TLSOpts: []func(tlsConfig *tls.Config){
 				func(tlsConfig *tls.Config) {
@@ -116,7 +121,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = mgr.AddReadyzCheck(readyCheckName, healthz.Ping); err != nil {
+	webhookReady := &webhookReadiness{}
+	if err = mgr.AddReadyzCheck(readyCheckName, webhookReady.check); err != nil {
 		slog.Error("failed to set up ready check", "error", err)
 		os.Exit(1)
 	}
@@ -145,7 +151,7 @@ func main() {
 		go startManager(ctx, mgr)
 
 		slog.Info("waiting for TLS certs to be ready")
-		<-certManager.Ready
+		waitForCerts(ctx, certManager.Ready, certDir)
 		slog.Info("TLS certs are ready")
 	} else {
 		slog.Warn("internal certificates rotation is not enabled, make sure certificate rotation is handled externally")
@@ -158,6 +164,7 @@ func main() {
 
 	hookServer := mgr.GetWebhookServer()
 	hookServer.Register("/validate-workloads", http.HandlerFunc(serverConfig.serveValidateWorkloads))
+	webhookReady.set(hookServer.StartedChecker())
 	startNamespaceCleanup(ctx, serverConfig, client, cancel, config.MetricsEnabled)
 
 	<-ctx.Done()

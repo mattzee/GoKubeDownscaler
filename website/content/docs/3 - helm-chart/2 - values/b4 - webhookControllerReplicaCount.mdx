@@ -35,7 +35,8 @@ and the default [PodDisruptionBudget](ref:docs-helm-webhook-controller-pod-disru
 
 :::info
 
-With internal certificate rotation (the default when cert-manager is not used), every replica can renew the webhook certificate.
-On a new install, one replica may restart once to load the certificate another replica created first.
+With internal certificate rotation (the default when cert-manager is not used), the replicas elect a leader.
+Only the leader renews the certificate and writes the CA bundle.
+The other replicas report ready once the kubelet has mounted the certificate, which can take up to a minute on a new install.
 
 :::

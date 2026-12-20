@@ -171,6 +171,14 @@ Create defined permissions for the webhook role
     - list
     - update
     - delete
+# events: leader election records an event when a replica takes the lease
+- apiGroups:
+    - ""
+  resources:
+    - events
+  verbs:
+    - create
+    - patch
 {{- end }}
 
 {{/*

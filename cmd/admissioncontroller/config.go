@@ -27,6 +27,8 @@ type runtimeConfiguration struct {
 	EnableCertRotation bool
 	// MutatingWebhookName is the name of the MutatingWebhookConfiguration that cert rotation injects the CA bundle into.
 	MutatingWebhookName string
+	// WebhookPort is the port the webhook server listens on.
+	WebhookPort int
 }
 
 func getDefaultConfig() *runtimeConfiguration {
@@ -66,6 +68,12 @@ func (c *runtimeConfiguration) parseConfigFlags() {
 		"mutating-webhook-name",
 		defaultMutatingWebhookName,
 		"name of the MutatingWebhookConfiguration that cert rotation injects the CA bundle into (default: webhook.kube-downscaler.k8s)",
+	)
+	flag.IntVar(
+		&c.WebhookPort,
+		"webhook-port",
+		defaultWebhookPort,
+		"port the webhook server listens on (default: 443)",
 	)
 }
 
