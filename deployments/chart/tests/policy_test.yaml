@@ -22,8 +22,15 @@ tests:
     asserts:
       - hasDocuments: { count: 2 }
 
+  - it: renders no NetworkPolicy by default, so an upgrade never cuts the controller off
+    template: networkpolicy.yaml
+    asserts:
+      - hasDocuments: { count: 0 }
+
   - it: allows only DNS and the API server out, and only the port in
     template: networkpolicy.yaml
+    set:
+      networkPolicy.enabled: true
     asserts:
       - equal: { path: 'spec.ingress[0].ports', value: [{ port: http, protocol: TCP }] }
       - lengthEqual: { path: spec.egress, count: 2 }
@@ -31,6 +38,7 @@ tests:
   - it: opens the collector when tracing is on
     template: networkpolicy.yaml
     set:
+      networkPolicy.enabled: true
       tracing.enabled: true
       tracing.collector.namespaceSelector: { kubernetes.io/metadata.name: monitoring }
     asserts:

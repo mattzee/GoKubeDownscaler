@@ -324,7 +324,7 @@ healthProbes:
 ## @param networkPolicy.metricsFrom Peers allowed to reach the port. Empty allows any source, on that port only
 ## @param networkPolicy.extraEgress Extra egress rules, e.g. to a tracing collector outside tracing.collector
 networkPolicy:
-  enabled: true
+  enabled: false
   apiServer:
     ports: [443, 6443]
     cidrs:

@@ -141,7 +141,7 @@ You can find information on how to adjust the chart to your needs on our [helm d
 
 | Name                                                              | Description                                                                         | Value           |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------- |
-| `networkPolicy.enabled`                                           | Create a NetworkPolicy for the controller pods                                      | `true`          |
+| `networkPolicy.enabled`                                           | Create a NetworkPolicy for the controller pods                                      | `false`         |
 | `networkPolicy.apiServer.ports[0]`                                | API server port behind the kubernetes Service (managed control planes)              | `443`           |
 | `networkPolicy.apiServer.ports[1]`                                | API server port on self-managed control planes                                      | `6443`          |
 | `networkPolicy.apiServer.cidrs`                                   | CIDRs the API server is reached at. Narrow this to your control plane where you can | `["0.0.0.0/0"]` |
