@@ -18,6 +18,7 @@ The `webhookController.mutatingWebhookConfiguration` defines how some of the Mut
 ```yaml
 webhookController:
   mutatingWebhookConfiguration:
+    name: ""
     timeoutSeconds: 10
     failurePolicy: Ignore
     namespaceSelector: {}
@@ -25,12 +26,15 @@ webhookController:
 
 :::
 
-The MutatingWebhookConfiguration is named `<release name>-go-kube-downscaler-webhook`,
-so two releases of the chart in one cluster each get their own.
-The chart passes the name to the webhook with [`--mutating-webhook-name`](ref:docs-runtime-configuration#mutating-webhook-name),
-so internal certificate rotation writes the CA bundle into the right one.
-
 The basic fields that can be set are:
+
+- `webhookController.mutatingWebhookConfiguration.name`: The name of the MutatingWebhookConfiguration.
+  When empty, it is `webhook.kube-downscaler.k8s`, the name the chart has always used.
+  The object is cluster-scoped, so if you run more than one release with the webhook in one cluster, give each release its own name.
+  The chart then passes the name to the webhook with [`--mutating-webhook-name`](ref:docs-runtime-configuration#mutating-webhook-name),
+  so internal certificate rotation writes the CA bundle into the right object.
+  Changing the name of an existing release creates a new object without a CA bundle.
+  Until the webhook fills it in a few seconds later, the API server can't reach the webhook, and `failurePolicy` decides what happens to requests.
 
 - `webhookController.mutatingWebhookConfiguration.timeoutSeconds`: The timeout in seconds for the webhook to respond to the API server.
 - `webhookController.mutatingWebhookConfiguration.failurePolicy`: Defines how unrecognized errors from the webhook are handled.

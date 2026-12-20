@@ -299,6 +299,9 @@ webhookController:
   topologySpreadConstraints: []
 
   mutatingWebhookConfiguration:
+    # Name of the cluster-scoped MutatingWebhookConfiguration. Empty keeps the default, webhook.kube-downscaler.k8s.
+    # Set a different name for each release when you run more than one release with the webhook in a cluster.
+    name: ""
     timeoutSeconds: 10
     failurePolicy: Ignore
     # Which namespaces the API server sends to the webhook. When empty, the chart skips the namespaces

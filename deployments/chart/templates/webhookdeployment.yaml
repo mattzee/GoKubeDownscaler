@@ -52,7 +52,10 @@ spec:
           - --service-name={{ include "go-kube-downscaler.webhookController.fullname" . }}
           - --cluster-domain={{ .Values.webhookController.clusterDomain }}
           - --tls-secret-name={{ include "go-kube-downscaler.webhookController.fullname" . }}
+          {{- /* Only pass the flag when the name differs, so the chart keeps working with webhook images that predate it */}}
+          {{- if ne (include "go-kube-downscaler.webhookController.configurationName" .) (include "go-kube-downscaler.webhookController.defaultConfigurationName" .) }}
           - --mutating-webhook-name={{ include "go-kube-downscaler.webhookController.configurationName" . }}
+          {{- end }}
           {{- end }}
           {{- if .Values.logging.json }}
           - --json-logs

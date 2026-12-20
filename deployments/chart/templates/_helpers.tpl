@@ -90,10 +90,17 @@ Create webhook controller full name
 {{- end }}
 
 {{/*
-Name of the MutatingWebhookConfiguration. It is cluster-scoped, so it carries the release name to keep two releases apart.
+Default name of the MutatingWebhookConfiguration, which the webhook binary also uses when --mutating-webhook-name is not set
+*/}}
+{{- define "go-kube-downscaler.webhookController.defaultConfigurationName" -}}
+webhook.kube-downscaler.k8s
+{{- end }}
+
+{{/*
+Name of the MutatingWebhookConfiguration. It is cluster-scoped, so a second release in the same cluster needs its own name.
 */}}
 {{- define "go-kube-downscaler.webhookController.configurationName" -}}
-{{ include "go-kube-downscaler.webhookController.fullname" . }}
+{{- .Values.webhookController.mutatingWebhookConfiguration.name | default (include "go-kube-downscaler.webhookController.defaultConfigurationName" .) }}
 {{- end }}
 
 {{/*
