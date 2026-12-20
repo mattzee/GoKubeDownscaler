@@ -1,0 +1,81 @@
+---
+title: downscaleResources
+id: downscaleResources
+globalReference: docs-helm-downscale-resources
+description: >
+  Learn how to use the downscaleResources Helm value to create DownscaleResources, so GoKubeDownscaler
+  can scale operator custom resources such as RabbitMQ, Elasticsearch and Redis without code changes.
+keywords: [downscaleResources, downscaleresource, crd, operators, rbac]
+---
+
+# downscaleResources
+
+The `downscaleResources` value creates one [DownscaleResource](ref:docs-workload-types#downscaleresources) per key.
+A DownscaleResource tells the GoKubeDownscaler how to scale an operator's custom resource,
+so a new operator needs no code change.
+
+- Each key is the name of the DownscaleResource, which is also the name you list in [`includedResources`](ref:docs-helm-included-resources).
+  It must be lowercase and must not be a built-in resource name.
+- Each value is the DownscaleResource's `spec`. The fields are described in the
+  [schema](ref:docs-workload-types#schema).
+- Set a key to `null` to drop an entry, for example one taken from the examples file.
+
+:::info
+
+The default value for `downscaleResources` is:
+
+```yaml
+downscaleResources: null
+```
+
+:::
+
+For every DownscaleResource that is also in `includedResources`, the Helm Chart adds the [permissions](ref:docs-helm-permissions)
+to read and update its custom resource, and the webhook rules for it.
+A DownscaleResource that is not in `includedResources` is created but never scaled.
+
+:::tip
+
+DownscaleResources for RabbitMQ, Elasticsearch and Redis are ready to use in the chart's
+[`examples/downscale-resources.yaml`](repo:deployments/chart/examples/downscale-resources.yaml).
+Pass the file with `-f` and include the ones you want:
+
+```yaml
+includedResources:
+  - deployments
+  - rabbitmqclusters
+  - elasticsearches
+```
+
+Or copy a single entry into your own values:
+
+```yaml
+downscaleResources:
+  rabbitmqclusters:
+    group: rabbitmq.com
+    version: v1beta1
+    kind: RabbitmqCluster
+    replicas:
+      path: spec.replicas
+```
+
+:::
+
+The GoKubeDownscaler reads the DownscaleResources before every scan, so a change is picked up without a restart.
+It sets a `Valid` condition on each one that says whether it is used and, if not, why:
+
+```bash
+kubectl get downscaleresources
+```
+
+DownscaleResources can also be created outside the chart, for example with GitOps.
+See [Creating DownscaleResources Yourself](ref:docs-workload-types#creating-downscaleresources-yourself)
+for the ClusterRole that gives the GoKubeDownscaler access to their custom resources.
+
+The `DownscaleResource` CRD is always installed from the `crds/` directory of the chart.
+As for every CRD installed by Helm, it is not upgraded or deleted by `helm upgrade` or `helm uninstall`.
+To upgrade it, apply it manually:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/caas-team/GoKubeDownscaler/refs/heads/main/deployments/chart/crds/kube-downscaler.io_downscaleresources.yaml
+```
