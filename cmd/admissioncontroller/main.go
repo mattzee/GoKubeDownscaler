@@ -37,14 +37,14 @@ type serverConfig struct {
 }
 
 const (
-	certDir                  = "/etc/webhook/tls"
-	mutatingWebhookName      = "webhook.kube-downscaler.k8s"
-	defaultCAName            = "KUBEDOWNSCALER"
-	defaultCAOrg             = "KUBEDOWNSCALERORG"
-	probeAddress             = ":8080"
-	healthCheckName          = "healthz"
-	readyCheckName           = "readyz"
-	NamespaceCleanupInterval = 20 * time.Minute
+	certDir                    = "/etc/webhook/tls"
+	defaultMutatingWebhookName = "webhook.kube-downscaler.k8s"
+	defaultCAName              = "KUBEDOWNSCALER"
+	defaultCAOrg               = "KUBEDOWNSCALERORG"
+	probeAddress               = ":8080"
+	healthCheckName            = "healthz"
+	readyCheckName             = "readyz"
+	NamespaceCleanupInterval   = 20 * time.Minute
 )
 
 func main() {
@@ -133,7 +133,7 @@ func main() {
 			K8sClusterDomain:    config.ClusterDomain,
 			CAName:              defaultCAName,
 			CAOrganization:      defaultCAOrg,
-			MutatingWebhookName: mutatingWebhookName,
+			MutatingWebhookName: config.MutatingWebhookName,
 			Ready:               certReady,
 			Client:              clientNoDryRun,
 		}

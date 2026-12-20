@@ -25,6 +25,8 @@ type runtimeConfiguration struct {
 	CertSecretName string
 	// EnableCertRotation sets if cert rotation should be enabled.
 	EnableCertRotation bool
+	// MutatingWebhookName is the name of the MutatingWebhookConfiguration that cert rotation injects the CA bundle into.
+	MutatingWebhookName string
 }
 
 func getDefaultConfig() *runtimeConfiguration {
@@ -58,6 +60,12 @@ func (c *runtimeConfiguration) parseConfigFlags() {
 		"tls-secret-name",
 		"go-kube-downscaler-webhook",
 		"secret name containing the TLS certs for the webhook (default: go-kube-downscaler-webhook)",
+	)
+	flag.StringVar(
+		&c.MutatingWebhookName,
+		"mutating-webhook-name",
+		defaultMutatingWebhookName,
+		"name of the MutatingWebhookConfiguration that cert rotation injects the CA bundle into (default: webhook.kube-downscaler.k8s)",
 	)
 }
 

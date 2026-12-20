@@ -313,6 +313,16 @@ to also cover namespaces created later.
 - Where to set: [CLI Scope](ref:docs-cli-scope#runtime-configuration)
 - Only works for component: Webhook
 
+### Mutating Webhook Name
+
+- Type: string
+- Description: Sets the name of the MutatingWebhookConfiguration that [internal certificate rotation](#internal-cert-rotation)
+  writes the CA bundle into.
+  The Helm Chart sets it to the name of the MutatingWebhookConfiguration it creates.
+- Default: `webhook.kube-downscaler.k8s`
+- Where to set: [CLI Scope](ref:docs-cli-scope#runtime-configuration)
+- Only works for component: Webhook
+
 ### Kubeconfig
 
 - Type: string (path to a kubeconfig file)
