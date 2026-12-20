@@ -151,14 +151,18 @@ logging:
 
 # Helm installs the CRDs in crds/ (DownscalePolicy) on the first install, but never updates them.
 # crds.upgradeJob runs a short-lived Job before every install and upgrade that applies the chart's CRDs,
-# so they stay in step with the chart. Turn it off if you manage the CRDs yourself.
+# so they stay in step with the chart. It creates a ClusterRole, so the installer needs rights on CRDs.
+# Leave it off when Argo CD, Flux or you keep the CRDs up to date.
 crds:
   upgradeJob:
-    enabled: true
+    enabled: false
     image:
       repository: registry.k8s.io/kubectl
-      tag: v1.34.1
+      # Keep within one minor version of your cluster
+      tag: v1.37.4
       pullPolicy: IfNotPresent
+    # How long the Job may run before Kubernetes stops it and the install or upgrade fails
+    activeDeadlineSeconds: 300
     resources:
       requests:
         cpu: 10m

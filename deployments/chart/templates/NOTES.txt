@@ -37,3 +37,14 @@ create the IngressClass for you.
 See: https://caas-team.github.io/GoKubeDownscaler/docs/helm-chart/permissions
 
 {{- end -}}
+
+{{- /* CRD upgrade Job warning */ -}}
+{{- if and $hasConstrained .Values.crds.upgradeJob.enabled }}
+WARNING: You have installed the chart in constrained mode (non-empty `constrainedNamespaces`) with
+`crds.upgradeJob.enabled: true`. The Job creates a ClusterRole and ClusterRoleBinding that can create and patch
+CustomResourceDefinitions, so the identity installing the chart needs those rights too.
+If it doesn't have them, set `crds.upgradeJob.enabled: false` and ask a cluster administrator to apply the CRDs.
+
+See: https://kube-downscaler.io/docs/helm-chart/permissions
+
+{{- end -}}

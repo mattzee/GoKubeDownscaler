@@ -688,9 +688,10 @@
 		  "properties": {
 			"enabled": { "type": "boolean" },
 			"image": { "$ref": "#/$defs/image" },
+			"activeDeadlineSeconds": { "type": "integer", "minimum": 30 },
 			"resources": { "$ref": "#/$defs/resources" }
 		  },
-		  "required": ["enabled", "image", "resources"]
+		  "required": ["enabled", "image", "activeDeadlineSeconds", "resources"]
 		}
 	  },
 	  "required": ["upgradeJob"]

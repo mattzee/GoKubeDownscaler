@@ -84,10 +84,14 @@ metadata:
     {{- include "go-kube-downscaler.crdUpgradeJob.hookAnnotations" (dict "weight" "0") | nindent 4 }}
 spec:
   backoffLimit: 3
+  activeDeadlineSeconds: {{ .Values.crds.upgradeJob.activeDeadlineSeconds }}
+  {{- /* Helm deletes a successful Job straight away. A failed Job stays for a day so its logs can be read. */}}
+  ttlSecondsAfterFinished: 86400
   template:
     metadata:
       labels:
-        {{- include "go-kube-downscaler.selectorLabels" . | nindent 8 }}
+        {{- /* Its own label set, so the controller's PodDisruptionBudget and PodMonitor don't select this pod */}}
+        application: {{ $name }}
         app.kubernetes.io/component: crd-upgrade
     spec:
       serviceAccountName: {{ $name }}

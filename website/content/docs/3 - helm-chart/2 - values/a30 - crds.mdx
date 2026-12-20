@@ -16,11 +16,17 @@ Without help, a CRD in the cluster stays at the version of the chart it was firs
 
 The `crds.upgradeJob` value runs a short-lived Job before every `helm install` and `helm upgrade`.
 The Job applies the chart's CRDs with `kubectl apply --server-side`, so the CRDs in the cluster always match the chart.
+It is off by default.
+Turn it on when you install with plain `helm` and nothing else updates the CRDs.
+
 The Job, its ConfigMap and its permissions are Helm hooks, and Helm deletes them once the Job succeeds.
-A failed Job is kept so you can read its logs.
+A failed Job stays for a day so you can read its logs.
+If the Job runs longer than `activeDeadlineSeconds`, Kubernetes stops it and the install or upgrade fails.
 
 The Job's ServiceAccount can only `get` and `patch` the chart's own CRDs.
-It can also `create` CRDs, which Kubernetes cannot limit to names; that is needed when the chart was installed with `helm install --skip-crds`.
+It can also `create` CRDs, which Kubernetes can't limit to names; that's needed when the chart was installed with `helm install --skip-crds`.
+Because the Job comes with a ClusterRole, whoever installs the chart needs the same rights on CRDs.
+See [Permissions](ref:docs-helm-permissions#permissions-needed-to-install).
 
 :::info
 
@@ -29,11 +35,12 @@ The default values for `crds` are:
 ```yaml
 crds:
   upgradeJob:
-    enabled: true
+    enabled: false
     image:
       repository: registry.k8s.io/kubectl
-      tag: v1.34.1
+      tag: v1.37.4
       pullPolicy: IfNotPresent
+    activeDeadlineSeconds: 300
     resources:
       requests:
         cpu: 10m
@@ -45,17 +52,22 @@ crds:
 :::
 
 - `enabled` turns the Job on or off.
-  Turn it off if you manage the CRDs yourself, for example with `kubectl apply` or a GitOps tool.
 - `image` is the image the Job runs.
   It needs `kubectl` as its entrypoint.
+  Keep the tag within one minor version of your cluster, which is what kubectl supports.
   If your cluster pulls from a mirror, point `repository` at the mirror.
+- `activeDeadlineSeconds` is how long the Job may run, retries included.
 - `resources` sets the requests and limits of the Job's container.
 
 The Job also uses the chart's `imagePullSecrets`, `priorityClassName`, `nodeSelector` and `tolerations`.
 
 :::tip
 
-Argo CD and other tools that render the chart with `helm template` apply the `crds/` directory themselves and keep it up to date.
-The Job runs there too, as a pre-sync hook, and applies the same files.
+Leave the Job off with Argo CD or Flux.
+Argo CD applies the `crds/` directory on every sync, and Flux does the same with `install.crds` and `upgrade.crds` set to `CreateReplace`.
+
+If you render the chart with `helm template` and apply the output yourself,
+the Job and its ClusterRole become ordinary objects that never get cleaned up.
+Apply the `crds/` directory instead.
 
 :::
