@@ -8,6 +8,8 @@ image:
 
 imagePullSecrets: []
 
+# arguments and extraArguments are passed to the downscaler controller only.
+# Use webhookController.extraArguments for the webhook.
 arguments:
 #  - --interval=60
 

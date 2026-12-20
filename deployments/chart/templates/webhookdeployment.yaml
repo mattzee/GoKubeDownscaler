@@ -36,9 +36,6 @@ spec:
         - name: {{ .Chart.Name }}-webhook
           image: "{{ .Values.webhookController.image.repository }}:{{ .Values.webhookController.image.tag | default .Chart.AppVersion }}"
           args:
-          {{- with .Values.arguments }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
           {{- with .Values.webhookController.extraArguments }}
           {{- toYaml . | nindent 10 }}
           {{- end }}
