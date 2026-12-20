@@ -8,6 +8,10 @@ metadata:
     {{- include "go-kube-downscaler.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.webhookController.replicaCount }}
+  {{- with .Values.webhookController.updateStrategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "go-kube-downscaler.webhookController.selectorLabels" . | nindent 6 }}
@@ -36,6 +40,9 @@ spec:
         - name: {{ .Chart.Name }}-webhook
           image: "{{ .Values.webhookController.image.repository }}:{{ .Values.webhookController.image.tag | default .Chart.AppVersion }}"
           args:
+          {{- with .Values.arguments }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
           {{- with .Values.webhookController.extraArguments }}
           {{- toYaml . | nindent 10 }}
           {{- end }}
@@ -45,6 +52,13 @@ spec:
           - --service-name={{ include "go-kube-downscaler.webhookController.fullname" . }}
           - --cluster-domain={{ .Values.webhookController.clusterDomain }}
           - --tls-secret-name={{ include "go-kube-downscaler.webhookController.fullname" . }}
+          - --mutating-webhook-name={{ include "go-kube-downscaler.webhookController.configurationName" . }}
+          {{- end }}
+          {{- if .Values.logging.json }}
+          - --json-logs
+          {{- end }}
+          {{- if .Values.logging.debug }}
+          - --debug
           {{- end }}
           {{- if .Values.constrainedNamespaces }}
           - --namespace={{ join "," .Values.constrainedNamespaces }}
@@ -56,11 +70,16 @@ spec:
           - --metrics
           {{- end }}
           ports:
-            - containerPort: 443
-            - containerPort: 8080
+            - name: https
+              containerPort: 443
+              protocol: TCP
+            - name: health
+              containerPort: 8080
+              protocol: TCP
           {{- if .Values.metrics.enabled }}
             - name: metrics
               containerPort: 8085
+              protocol: TCP
           {{- end }}
           envFrom:
             - configMapRef:
@@ -83,7 +102,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /readyz
-              port: 8080
+              port: health
             failureThreshold: {{ .Values.webhookController.healthProbes.readinessProbe.failureThreshold }}
             initialDelaySeconds: {{ .Values.webhookController.healthProbes.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.webhookController.healthProbes.readinessProbe.periodSeconds }}
@@ -94,7 +113,7 @@ spec:
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 8080
+              port: health
             failureThreshold: {{ .Values.webhookController.healthProbes.livenessProbe.failureThreshold }}
             initialDelaySeconds: {{ .Values.webhookController.healthProbes.livenessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.webhookController.healthProbes.livenessProbe.periodSeconds }}
@@ -105,7 +124,7 @@ spec:
           startupProbe:
             httpGet:
               path: /healthz
-              port: 8080
+              port: health
             failureThreshold: {{ .Values.webhookController.healthProbes.startupProbe.failureThreshold }}
             initialDelaySeconds: {{ .Values.webhookController.healthProbes.startupProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.webhookController.healthProbes.startupProbe.periodSeconds }}
@@ -127,10 +146,24 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
     {{- end }}
-    {{- with .Values.webhookController.affinity }}
+      {{- if .Values.webhookController.affinity }}
       affinity:
+        {{- toYaml .Values.webhookController.affinity | nindent 8 }}
+      {{- else if gt (int .Values.webhookController.replicaCount) 1 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "go-kube-downscaler.webhookController.selectorLabels" . | nindent 20 }}
+      {{- end }}
+      {{- with .Values.webhookController.topologySpreadConstraints }}
+      topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
-    {{- end }}
+      {{- end }}
       {{- with .Values.webhookController.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}

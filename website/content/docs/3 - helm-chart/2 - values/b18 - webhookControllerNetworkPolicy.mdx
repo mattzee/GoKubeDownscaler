@@ -1,0 +1,80 @@
+---
+title: webhookControllerNetworkPolicy
+id: webhookControllerNetworkPolicy
+globalReference: docs-helm-webhook-controller-network-policy
+description: >
+  Learn how to create a NetworkPolicy for the GoKubeDownscaler Webhook controller, so it keeps
+  working in namespaces that deny traffic by default.
+keywords: [webhookControllerNetworkPolicy, NetworkPolicy, network policy]
+---
+
+# webhookController.networkPolicy
+
+The `webhookController.networkPolicy` value creates a NetworkPolicy for the webhook controller pods.
+
+Turn it on if the chart's namespace denies traffic by default.
+Without it, the API server cannot reach the webhook.
+With `failurePolicy: Ignore`, workload changes then pass without the webhook checking them,
+and nothing reports the failure.
+
+The NetworkPolicy allows:
+
+- any source to reach the webhook port (443) and the health probe port (8080).
+  The API server sends the admission requests, and its source address differs from cluster to cluster, so the chart cannot narrow it down.
+- the peers in `metricsFrom` to reach the metrics port (8085), when [`metrics.enabled`](ref:docs-helm-metrics) is `true`.
+  When `metricsFrom` is empty, any source can reach the metrics port.
+- the webhook pods to reach the cluster DNS and the Kubernetes API server.
+
+:::info
+
+The default values for `webhookController.networkPolicy` are:
+
+```yaml
+webhookController:
+  networkPolicy:
+    enabled: false
+    apiServer:
+      ports: [443, 6443]
+      cidrs:
+        - 0.0.0.0/0
+    dns:
+      namespaceSelector:
+        kubernetes.io/metadata.name: kube-system
+      podSelector:
+        k8s-app: kube-dns
+    metricsFrom: []
+    extraIngress: []
+    extraEgress: []
+```
+
+:::
+
+- `apiServer.ports` are the ports the webhook pods may use to reach the API server.
+  Most managed clusters serve it on 443, self-managed clusters often on 6443.
+- `apiServer.cidrs` are the addresses the API server is reached at.
+  NetworkPolicies see the API server's own address, not the address of the `kubernetes` Service.
+  Narrow this to your control plane where you can.
+- `dns` selects the cluster DNS pods.
+  Change it if your DNS pods have other labels.
+- `metricsFrom` lists the peers allowed to scrape the metrics port, in NetworkPolicy `from` format.
+- `extraIngress` and `extraEgress` are extra rules added to the NetworkPolicy as they are.
+
+:::tip[Example]
+
+```yaml
+webhookController:
+  networkPolicy:
+    enabled: true
+    apiServer:
+      cidrs:
+        - 10.0.0.10/32
+    metricsFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+```
+
+With this configuration, the webhook pods can only reach the API server at `10.0.0.10`,
+and only pods in the `monitoring` namespace can scrape the webhook metrics.
+
+:::

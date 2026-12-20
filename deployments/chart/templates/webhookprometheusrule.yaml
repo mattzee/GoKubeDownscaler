@@ -1,0 +1,43 @@
+{{- if and .Values.webhookController.enabled .Values.metrics.enabled .Values.webhookController.prometheusRule.enabled }}
+{{- $pr := .Values.webhookController.prometheusRule }}
+{{- /* Both the PodMonitor and the ServiceMonitor put the pod name on every series, so the pod name
+       identifies the webhook whichever one scrapes it. */}}
+{{- $pods := printf "namespace=%q, pod=~%q" .Release.Namespace (printf "%s-[a-z0-9]+-[a-z0-9]+" (include "go-kube-downscaler.webhookController.fullname" .)) }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "go-kube-downscaler.webhookController.fullname" . }}
+  namespace: {{ $pr.namespace | default .Release.Namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+    {{- with $pr.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ include "go-kube-downscaler.webhookController.fullname" . }}
+      rules:
+        - alert: KubeDownscalerWebhookDown
+          expr: sum(up{ {{- $pods -}} }) == 0 or absent(up{ {{- $pods -}} })
+          for: {{ $pr.downFor }}
+          labels:
+            severity: {{ $pr.severity.down }}
+          annotations:
+            summary: The kube-downscaler webhook cannot be scraped
+            description: >-
+              No webhook pod in namespace {{ .Release.Namespace }} has answered a scrape for {{ $pr.downFor }}.
+              With failurePolicy Ignore, workload changes pass without being checked while the webhook is down.
+        - alert: KubeDownscalerWebhookErrors
+          expr: sum(rate({__name__=~"kubedownscaler_(potential_)?validate_workload_admission_requests_total", {{ $pods }}, result="error"}[5m])) > 0
+          for: 15m
+          labels:
+            severity: {{ $pr.severity.errors }}
+          annotations:
+            summary: The kube-downscaler webhook is failing admission requests
+            description: >-
+              The webhook in namespace {{ .Release.Namespace }} has returned errors for admission requests for 15 minutes.
+              Check the webhook logs.
+        {{- with $pr.additionalRules }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

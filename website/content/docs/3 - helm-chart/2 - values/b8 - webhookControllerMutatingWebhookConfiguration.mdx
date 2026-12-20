@@ -20,9 +20,15 @@ webhookController:
   mutatingWebhookConfiguration:
     timeoutSeconds: 10
     failurePolicy: Ignore
+    namespaceSelector: {}
 ```
 
 :::
+
+The MutatingWebhookConfiguration is named `<release name>-go-kube-downscaler-webhook`,
+so two releases of the chart in one cluster each get their own.
+The chart passes the name to the webhook with [`--mutating-webhook-name`](ref:docs-runtime-configuration#mutating-webhook-name),
+so internal certificate rotation writes the CA bundle into the right one.
 
 The basic fields that can be set are:
 
@@ -31,10 +37,29 @@ The basic fields that can be set are:
   Possible values are `Ignore` and `Fail`.
   When set to `Ignore`, the API server ignores the error and allows the request to proceed.
   When set to `Fail`, the API server rejects the request.
+- `webhookController.mutatingWebhookConfiguration.namespaceSelector`: Selects the namespaces whose requests the API server sends to the webhook.
+  When empty, the chart skips the namespaces in [`excludedNamespaces`](ref:docs-helm-excluded-namespaces) that are plain names,
+  because the GoKubeDownscaler never touches them.
+  Entries that are regular expressions cannot go in a selector, so the webhook still receives those namespaces and ignores them itself.
+  Setting your own selector replaces this default.
 
 :::tip
 
 We designed the MutatingWebhookConfiguration not to block the creation or update of workloads,
 we recommend setting the `failurePolicy` to `Ignore`.
+
+:::
+
+:::tip[Example]
+
+```yaml
+webhookController:
+  mutatingWebhookConfiguration:
+    namespaceSelector:
+      matchLabels:
+        downscaler/webhook: enabled
+```
+
+With this configuration, the API server only sends requests from namespaces labeled `downscaler/webhook=enabled` to the webhook.
 
 :::

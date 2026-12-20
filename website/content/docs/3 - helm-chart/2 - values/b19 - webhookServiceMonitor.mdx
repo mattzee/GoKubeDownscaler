@@ -1,0 +1,62 @@
+---
+title: webhookServiceMonitor
+id: webhookServiceMonitor
+globalReference: docs-webhook-service-monitor
+description: >
+  Learn how to enable a Prometheus Operator ServiceMonitor for the GoKubeDownscaler Webhook
+  controller to scrape webhook metrics through a Service.
+keywords: [webhookServiceMonitor, ServiceMonitor]
+---
+
+# webhookServiceMonitor
+
+A `ServiceMonitor` is a custom resource used by Prometheus Operator to scrape metrics through a Kubernetes Service.
+When `webhookController.serviceMonitor.enabled` is `true`, the chart creates a Service in front of the webhook metrics port
+and a ServiceMonitor that scrapes it.
+
+Use either the ServiceMonitor or the [PodMonitor](ref:docs-webhook-pod-monitor), not both, or Prometheus scrapes every pod twice.
+[`metrics.enabled`](ref:docs-helm-metrics) must be `true`.
+
+The following fields can be customized:
+
+- `enabled` creates the metrics Service and the ServiceMonitor.
+- `interval` is how often Prometheus scrapes the webhook.
+- `scrapeTimeout` is how long a scrape may take.
+- `namespace` is the namespace of the ServiceMonitor.
+  When empty, it is the release namespace.
+- `additionalLabels` are extra labels on the ServiceMonitor, for example the labels your Prometheus selects ServiceMonitors by.
+- `relabelings` are relabeling rules applied to the target before scraping.
+- `metricRelabelings` are relabeling rules applied to the scraped samples.
+
+:::info
+
+The default values for `webhookController.serviceMonitor` are:
+
+```yaml
+webhookController:
+  serviceMonitor:
+    enabled: false
+    interval: "1m"
+    scrapeTimeout: "10s"
+    namespace: ""
+    additionalLabels: {}
+    relabelings: []
+    metricRelabelings: []
+```
+
+:::
+
+:::tip[Example]
+
+```yaml
+metrics:
+  enabled: true
+
+webhookController:
+  serviceMonitor:
+    enabled: true
+    additionalLabels:
+      release: kube-prometheus-stack
+```
+
+:::

@@ -90,6 +90,29 @@ Create webhook controller full name
 {{- end }}
 
 {{/*
+Name of the MutatingWebhookConfiguration. It is cluster-scoped, so it carries the release name to keep two releases apart.
+*/}}
+{{- define "go-kube-downscaler.webhookController.configurationName" -}}
+{{ include "go-kube-downscaler.webhookController.fullname" . }}
+{{- end }}
+
+{{/*
+Labels that tell the webhook metrics Service apart from the other Services of the release, for the ServiceMonitor selector
+*/}}
+{{- define "go-kube-downscaler.webhookController.metricsServiceLabels" -}}
+app.kubernetes.io/component: webhook-metrics
+{{- end }}
+
+{{/*
+Hook annotations for the CRD upgrade Job and the objects it needs. A failed Job is kept so its logs can be read.
+*/}}
+{{- define "go-kube-downscaler.crdUpgradeJob.hookAnnotations" -}}
+helm.sh/hook: pre-install,pre-upgrade
+helm.sh/hook-weight: {{ .weight | quote }}
+helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+{{- end }}
+
+{{/*
 Create the name of the webhook service account to use
 */}}
 {{- define "go-kube-downscaler.webhookController.serviceAccountName" -}}
@@ -153,6 +176,8 @@ Create defined permissions for the webhook clusterrole
     - namespaces
   verbs:
     - get
+    # list: with metrics on, the webhook lists namespaces to drop metrics of deleted ones
+    - list
 - apiGroups:
     - admissionregistration.k8s.io
   resources:
@@ -165,7 +190,7 @@ Create defined permissions for the webhook clusterrole
   resources:
     - mutatingwebhookconfigurations
   resourceNames:
-    - webhook.kube-downscaler.k8s
+    - {{ include "go-kube-downscaler.webhookController.configurationName" . }}
   verbs:
     - get
     - patch

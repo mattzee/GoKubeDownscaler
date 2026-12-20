@@ -34,10 +34,12 @@ The default values for `webhookController.podDisruptionBudget` are:
 webhookController:
   podDisruptionBudget:
     minAvailable: ""
-    maxUnavailable: ""
+    maxUnavailable: 1
 ```
 
 :::
+
+With the default of two [replicas](ref:docs-helm-webhook-controller-replica-count), this keeps one webhook pod running while a node is drained.
 
 For example, to ensure that at least one webhook controller pod remains available:
 

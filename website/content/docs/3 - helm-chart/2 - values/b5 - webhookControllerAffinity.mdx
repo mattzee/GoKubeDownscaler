@@ -24,6 +24,21 @@ webhookController:
 :::
 
 By default the `webhookController.affinity` field is empty.
+When it is empty and [`webhookController.replicaCount`](ref:docs-helm-webhook-controller-replica-count) is greater than 1,
+the chart adds a preferred pod anti-affinity, so the webhook pods try to run on different nodes:
+
+```yaml
+podAntiAffinity:
+  preferredDuringSchedulingIgnoredDuringExecution:
+    - weight: 100
+      podAffinityTerm:
+        topologyKey: kubernetes.io/hostname
+        labelSelector:
+          matchLabels:
+            application: <release name>-go-kube-downscaler-webhook
+```
+
+Setting your own `webhookController.affinity` replaces this default.
 
 You can add affinity rules to this field that give you a few more options for pod scheduling than [`nodeSelector`](ref:docs-helm-node-selector).
 

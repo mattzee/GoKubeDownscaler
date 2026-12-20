@@ -8,12 +8,14 @@ image:
 
 imagePullSecrets: []
 
-# arguments and extraArguments are passed to the downscaler controller only.
-# Use webhookController.extraArguments for the webhook.
+# arguments go to both the downscaler and the webhook, so only use flags both accept, e.g. --dry-run=true.
+# extraArguments go to the downscaler only: put downscaler-only flags such as --interval here.
+# webhookController.extraArguments go to the webhook only.
 arguments:
-#  - --interval=60
+#  - --dry-run=true
 
 extraArguments:
+#  - --interval=60s
 
 includedResources:
   - deployments
@@ -141,6 +143,29 @@ commonLabels: {}
 
 extraEnv: []
 
+# logging applies to both the downscaler and the webhook.
+# json writes one JSON object per line, for log pipelines such as Loki. debug logs at debug level.
+logging:
+  json: false
+  debug: false
+
+# Helm installs the CRDs in crds/ (DownscalePolicy) on the first install, but never updates them.
+# crds.upgradeJob runs a short-lived Job before every install and upgrade that applies the chart's CRDs,
+# so they stay in step with the chart. Turn it off if you manage the CRDs yourself.
+crds:
+  upgradeJob:
+    enabled: true
+    image:
+      repository: registry.k8s.io/kubectl
+      tag: v1.34.1
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
+
 nodeSelector: {}
 
 tolerations: []
@@ -193,7 +218,16 @@ webhookController:
     pullPolicy: IfNotPresent
     tag: "" # Dynamically set from CI
 
-  replicaCount: 1
+  # Two replicas keep the webhook answering while one pod restarts or its node is drained.
+  # With failurePolicy Ignore, requests that reach no webhook pod pass without being checked.
+  replicaCount: 2
+
+  # Start the new pod before stopping an old one, so a rollout never leaves the webhook without a ready pod
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
 
   priorityClassName: ""
 
@@ -259,15 +293,21 @@ webhookController:
 
   tolerations: []
 
+  # When empty and replicaCount is greater than 1, the replicas prefer different nodes
   affinity: {}
+
+  topologySpreadConstraints: []
 
   mutatingWebhookConfiguration:
     timeoutSeconds: 10
     failurePolicy: Ignore
+    # Which namespaces the API server sends to the webhook. When empty, the chart skips the namespaces
+    # in excludedNamespaces that are plain names (regex entries are still checked by the webhook).
+    namespaceSelector: {}
 
   podDisruptionBudget:
     minAvailable: ""
-    maxUnavailable: ""
+    maxUnavailable: 1
 
   clusterDomain: cluster.local
 
@@ -303,6 +343,51 @@ webhookController:
     additionalLabels: { }
     relabelings: [ ]
     metricRelabelings: [ ]
+
+  # serviceMonitor creates a Service for the webhook metrics port and a Prometheus Operator ServiceMonitor.
+  # Use it or podMonitor, not both. Needs metrics.enabled.
+  serviceMonitor:
+    enabled: false
+    interval: "1m"
+    scrapeTimeout: "10s"
+    namespace: ""
+    additionalLabels: {}
+    relabelings: []
+    metricRelabelings: []
+
+  # prometheusRule creates a PrometheusRule with alerts for the webhook. Needs metrics.enabled and a
+  # podMonitor or serviceMonitor, or another scrape of the webhook pods.
+  prometheusRule:
+    enabled: false
+    namespace: ""
+    additionalLabels: {}
+    # How long the webhook may be unreachable before KubeDownscalerWebhookDown fires
+    downFor: 5m
+    severity:
+      down: critical
+      errors: warning
+    additionalRules: []
+
+  # networkPolicy creates a NetworkPolicy for the webhook pods, for namespaces that deny traffic by default.
+  # It lets anything reach the webhook port, because the API server's source address differs per cluster,
+  # and lets the pods reach DNS and the API server.
+  networkPolicy:
+    enabled: false
+    apiServer:
+      # 443 is the port behind the kubernetes Service on most managed clusters, 6443 on self-managed ones
+      ports: [443, 6443]
+      # Narrow this to your control plane where you can
+      cidrs:
+        - 0.0.0.0/0
+    dns:
+      namespaceSelector:
+        kubernetes.io/metadata.name: kube-system
+      podSelector:
+        k8s-app: kube-dns
+    # Peers allowed to reach the metrics port. Empty allows any source, on that port only.
+    metricsFrom: []
+    extraIngress: []
+    extraEgress: []
 
 
 podMonitor:

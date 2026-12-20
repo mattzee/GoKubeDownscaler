@@ -1,0 +1,19 @@
+{{- if and .Values.webhookController.enabled .Values.metrics.enabled .Values.webhookController.serviceMonitor.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "go-kube-downscaler.webhookController.fullname" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+    {{- include "go-kube-downscaler.webhookController.metricsServiceLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "go-kube-downscaler.webhookController.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 8085
+      protocol: TCP
+      targetPort: metrics
+{{- end }}

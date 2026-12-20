@@ -2,7 +2,9 @@
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
-  name: webhook.kube-downscaler.k8s
+  name: {{ include "go-kube-downscaler.webhookController.configurationName" . }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
   {{- if .Values.webhookController.certManager.enabled }}
   annotations:
     {{- if and (not .Values.webhookController.certManager.ca.generate) .Values.webhookController.certManager.issuer.generate }}
@@ -21,6 +23,26 @@ webhooks:
         name: {{ include "go-kube-downscaler.webhookController.fullname" . }}
         path: /validate-workloads
         port: 443
+    {{- with .Values.webhookController.mutatingWebhookConfiguration.namespaceSelector }}
+    namespaceSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- else }}
+    {{- /* Skip the namespaces the downscaler never touches. Only plain names can go in a selector; regex entries stay with the webhook. */}}
+    {{- $skipped := list }}
+    {{- range (coalesce .Values.excludedNamespaces (list .Release.Namespace "kube-system")) }}
+    {{- if regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" . }}
+    {{- $skipped = append $skipped . }}
+    {{- end }}
+    {{- end }}
+    {{- with $skipped }}
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            {{- toYaml (uniq .) | nindent 12 }}
+    {{- end }}
+    {{- end }}
     matchConditions:
       - name: 'exclude-downscaler'
         expression: 'request.name != "{{ include "go-kube-downscaler.fullname" . }}"'

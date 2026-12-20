@@ -34,8 +34,9 @@ and on the webhook controller, and adds the [permissions](ref:docs-helm-permissi
 needed to read the policies and update their status.
 
 The `DownscalePolicy` CRD is always installed from the `crds/` directory of the chart.
-As for every CRD installed by Helm, it is not upgraded or deleted by `helm upgrade` or `helm uninstall`.
-To upgrade it, apply it manually:
+Helm does not upgrade or delete CRDs from that directory, so the chart runs a [CRD upgrade Job](ref:docs-helm-crds)
+before every install and upgrade that brings the CRD up to date. `helm uninstall` leaves the CRD in place.
+If you turn the Job off with `crds.upgradeJob.enabled: false`, apply the CRD yourself:
 
 ```bash
 kubectl apply -f https://raw.githubusercontent.com/caas-team/GoKubeDownscaler/refs/heads/main/deployments/chart/crds/kube-downscaler.io_downscalepolicies.yaml

@@ -1,0 +1,52 @@
+---
+title: webhookPrometheusRule
+id: webhookPrometheusRule
+globalReference: docs-webhook-prometheus-rule
+description: >
+  Learn how to create Prometheus alerts for the GoKubeDownscaler Webhook controller with the
+  webhookPrometheusRule Helm chart value.
+keywords: [webhookPrometheusRule, PrometheusRule, alerts]
+---
+
+# webhookPrometheusRule
+
+When `webhookController.prometheusRule.enabled` is `true`, the chart creates a Prometheus Operator `PrometheusRule`
+with alerts for the webhook controller.
+
+The alerts need [`metrics.enabled`](ref:docs-helm-metrics) and something that scrapes the webhook pods,
+such as the [PodMonitor](ref:docs-webhook-pod-monitor) or the [ServiceMonitor](ref:docs-webhook-service-monitor).
+
+The rule has two alerts:
+
+- `KubeDownscalerWebhookDown` fires when no webhook pod has answered a scrape for `downFor`.
+  With `failurePolicy: Ignore`, workload changes pass without the webhook checking them while it is down, so this alert is the only sign.
+- `KubeDownscalerWebhookErrors` fires when the webhook has returned errors for admission requests for 15 minutes.
+
+The following fields can be customized:
+
+- `enabled` creates the PrometheusRule.
+- `namespace` is the namespace of the PrometheusRule.
+  When empty, it is the release namespace.
+- `additionalLabels` are extra labels on the PrometheusRule, for example the labels your Prometheus selects rules by.
+- `downFor` is how long the webhook may be unreachable before `KubeDownscalerWebhookDown` fires.
+- `severity.down` and `severity.errors` are the `severity` labels of the two alerts.
+- `additionalRules` are extra rules added to the same group as they are.
+
+:::info
+
+The default values for `webhookController.prometheusRule` are:
+
+```yaml
+webhookController:
+  prometheusRule:
+    enabled: false
+    namespace: ""
+    additionalLabels: {}
+    downFor: 5m
+    severity:
+      down: critical
+      errors: warning
+    additionalRules: []
+```
+
+:::

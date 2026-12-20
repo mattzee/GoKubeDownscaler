@@ -45,6 +45,12 @@ spec:
           {{- if eq (include "go-kube-downscaler.leaderElection" .) "true" }}
           - --leader-election
           {{- end }}
+          {{- if .Values.logging.json }}
+          - --json-logs
+          {{- end }}
+          {{- if .Values.logging.debug }}
+          - --debug
+          {{- end }}
           {{- if .Values.metrics.enabled }}
           - --metrics
           {{- end }}

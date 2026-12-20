@@ -1,0 +1,36 @@
+---
+title: webhookControllerUpdateStrategy
+id: webhookControllerUpdateStrategy
+globalReference: docs-helm-webhook-controller-update-strategy
+description: >
+  Learn how the GoKubeDownscaler Webhook controller rolls out new versions without a gap, using the
+  webhookControllerUpdateStrategy Helm chart value.
+keywords: [webhookControllerUpdateStrategy, updateStrategy, rollout]
+---
+
+# webhookController.updateStrategy
+
+The `webhookController.updateStrategy` value is the update strategy of the webhook controller Deployment.
+
+:::info
+
+The default value for `webhookController.updateStrategy` is:
+
+```yaml
+webhookController:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+```
+
+:::
+
+With these values, Kubernetes starts a new webhook pod and waits for it to be ready before it stops an old one,
+so the webhook has a ready pod throughout a rollout.
+The [MutatingWebhookConfiguration](ref:docs-helm-webhook-controller-mutating-webhook-configuration) uses `failurePolicy: Ignore` by default,
+so whenever no webhook pod is ready, the API server lets workload changes through without the webhook checking them.
+
+The value is passed to the Deployment's `strategy` field as it is.
+For the possible fields, see [the official Kubernetes documentation](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy).

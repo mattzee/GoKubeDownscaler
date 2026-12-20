@@ -1,0 +1,151 @@
+{{- /*
+Helm installs the CRDs in crds/ on the first install but never changes them afterwards.
+This Job server-side applies the same files before every install and upgrade, so the CRDs in the cluster
+always match the chart. The CRDs stay in crds/ because Helm refuses to take over a CRD it did not
+create as part of the release, which would break upgrades of existing installs.
+*/}}
+{{- if .Values.crds.upgradeJob.enabled }}
+{{- $name := printf "%s-crd-upgrade" (include "go-kube-downscaler.fullname" .) }}
+{{- $crds := .Files.Glob "crds/*.yaml" }}
+{{- $names := list }}
+{{- range $path, $_ := $crds }}
+{{- $names = append $names (($.Files.Get $path | fromYaml).metadata.name) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+  annotations:
+    {{- include "go-kube-downscaler.crdUpgradeJob.hookAnnotations" (dict "weight" "-10") | nindent 4 }}
+data:
+  {{- range $path, $_ := $crds }}
+  {{ base $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+  annotations:
+    {{- include "go-kube-downscaler.crdUpgradeJob.hookAnnotations" (dict "weight" "-10") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+  annotations:
+    {{- include "go-kube-downscaler.crdUpgradeJob.hookAnnotations" (dict "weight" "-10") | nindent 4 }}
+rules:
+  # create cannot be limited to names; it is needed when the CRDs were skipped on install (helm install --skip-crds)
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [create]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    resourceNames:
+      {{- toYaml $names | nindent 6 }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+  annotations:
+    {{- include "go-kube-downscaler.crdUpgradeJob.hookAnnotations" (dict "weight" "-10") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "go-kube-downscaler.labels" . | nindent 4 }}
+  annotations:
+    {{- include "go-kube-downscaler.crdUpgradeJob.hookAnnotations" (dict "weight" "0") | nindent 4 }}
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "go-kube-downscaler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: crd-upgrade
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: kubectl
+          image: "{{ .Values.crds.upgradeJob.image.repository }}:{{ .Values.crds.upgradeJob.image.tag }}"
+          imagePullPolicy: {{ .Values.crds.upgradeJob.image.pullPolicy }}
+          args:
+            - apply
+            - --server-side
+            - --force-conflicts
+            - --field-manager={{ include "go-kube-downscaler.fullname" . }}-crd-upgrade
+            - --filename=/crds
+          env:
+            - name: HOME
+              value: /tmp
+          resources:
+            {{- toYaml .Values.crds.upgradeJob.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            privileged: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: crds
+              mountPath: /crds
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: crds
+          configMap:
+            name: {{ $name }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

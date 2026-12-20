@@ -19,11 +19,23 @@ The default value of `webhookController.replicaCount` is:
 
 ```yaml
 webhookController:
-  replicaCount: 1
+  replicaCount: 2
 ```
 
 :::
 
 Changing this to a different integer value will result in the deployment of the provided number of pods.
-Using more
-than one replica could be useful for high availability and to balance the load of incoming requests.
+
+The default is two replicas, so the webhook keeps answering while one pod restarts or its node is drained.
+The [MutatingWebhookConfiguration](ref:docs-helm-webhook-controller-mutating-webhook-configuration) uses `failurePolicy: Ignore` by default,
+so while no webhook pod is ready, workload changes pass without the webhook checking them.
+
+With more than one replica, the chart makes the pods prefer different nodes (see [`webhookController.affinity`](ref:docs-helm-webhook-controller-affinity)),
+and the default [PodDisruptionBudget](ref:docs-helm-webhook-controller-pod-disruption-budget) lets only one pod be evicted at a time.
+
+:::info
+
+With internal certificate rotation (the default when cert-manager is not used), every replica can renew the webhook certificate.
+On a new install, one replica may restart once to load the certificate another replica created first.
+
+:::

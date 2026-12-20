@@ -412,6 +412,7 @@
 		"enabled": { "type": "boolean" },
 		"image": { "$ref": "#/$defs/image" },
 		"replicaCount": { "type": "integer", "minimum": 0 },
+		"updateStrategy": { "type": "object", "additionalProperties": true },
 		"priorityClassName": { "type": "string" },
 		"serviceAccount": {
 		  "type": "object",
@@ -455,12 +456,17 @@
 		  "items": { "$ref": "#/$defs/toleration" }
 		},
 		"affinity": { "$ref": "#/$defs/affinity" },
+		"topologySpreadConstraints": {
+		  "type": "array",
+		  "items": { "type": "object", "additionalProperties": true }
+		},
 		"mutatingWebhookConfiguration": {
 		  "type": "object",
 		  "additionalProperties": false,
 		  "properties": {
 			"timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 30 },
-			"failurePolicy": { "type": "string", "enum": ["Ignore", "Fail"] }
+			"failurePolicy": { "type": "string", "enum": ["Ignore", "Fail"] },
+			"namespaceSelector": { "type": "object", "additionalProperties": true }
 		  },
 		  "required": ["timeoutSeconds", "failurePolicy"]
 		},
@@ -516,6 +522,96 @@
 			}
 		  },
 		  "required": ["enabled", "interval", "scrapeTimeout", "namespace", "additionalLabels", "relabelings", "metricRelabelings"]
+		},
+		"serviceMonitor": {
+		  "type": "object",
+		  "additionalProperties": false,
+		  "properties": {
+			"enabled": { "type": "boolean" },
+			"interval": { "type": "string" },
+			"scrapeTimeout": { "type": "string" },
+			"namespace": { "type": "string" },
+			"additionalLabels": { "$ref": "#/$defs/stringMap" },
+			"relabelings": {
+			  "type": "array",
+			  "items": { "type": "object", "additionalProperties": true }
+			},
+			"metricRelabelings": {
+			  "type": "array",
+			  "items": { "type": "object", "additionalProperties": true }
+			}
+		  },
+		  "required": ["enabled", "interval", "scrapeTimeout", "namespace", "additionalLabels", "relabelings", "metricRelabelings"]
+		},
+		"prometheusRule": {
+		  "type": "object",
+		  "additionalProperties": false,
+		  "properties": {
+			"enabled": { "type": "boolean" },
+			"namespace": { "type": "string" },
+			"additionalLabels": { "$ref": "#/$defs/stringMap" },
+			"downFor": { "type": "string", "pattern": "^([0-9]+(ms|s|m|h|d|w|y))+$" },
+			"severity": {
+			  "type": "object",
+			  "additionalProperties": false,
+			  "properties": {
+				"down": { "type": "string" },
+				"errors": { "type": "string" }
+			  },
+			  "required": ["down", "errors"]
+			},
+			"additionalRules": {
+			  "type": "array",
+			  "items": { "type": "object", "additionalProperties": true }
+			}
+		  },
+		  "required": ["enabled", "namespace", "additionalLabels", "downFor", "severity", "additionalRules"]
+		},
+		"networkPolicy": {
+		  "type": "object",
+		  "additionalProperties": false,
+		  "properties": {
+			"enabled": { "type": "boolean" },
+			"apiServer": {
+			  "type": "object",
+			  "additionalProperties": false,
+			  "properties": {
+				"ports": {
+				  "type": "array",
+				  "minItems": 1,
+				  "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+				},
+				"cidrs": {
+				  "type": "array",
+				  "minItems": 1,
+				  "items": { "type": "string" }
+				}
+			  },
+			  "required": ["ports", "cidrs"]
+			},
+			"dns": {
+			  "type": "object",
+			  "additionalProperties": false,
+			  "properties": {
+				"namespaceSelector": { "$ref": "#/$defs/stringMap" },
+				"podSelector": { "$ref": "#/$defs/stringMap" }
+			  },
+			  "required": ["namespaceSelector", "podSelector"]
+			},
+			"metricsFrom": {
+			  "type": "array",
+			  "items": { "type": "object", "additionalProperties": true }
+			},
+			"extraIngress": {
+			  "type": "array",
+			  "items": { "type": "object", "additionalProperties": true }
+			},
+			"extraEgress": {
+			  "type": "array",
+			  "items": { "type": "object", "additionalProperties": true }
+			}
+		  },
+		  "required": ["enabled", "apiServer", "dns", "metricsFrom", "extraIngress", "extraEgress"]
 		}
 	  },
 	  "required": [
@@ -537,7 +633,10 @@
 		"podDisruptionBudget",
 		"clusterDomain",
 		"certManager",
-		"podMonitor"
+		"podMonitor",
+		"serviceMonitor",
+		"prometheusRule",
+		"networkPolicy"
 	  ]
 	},
 	"podMonitor": {
@@ -567,6 +666,32 @@
 		"enabled": { "type": "boolean" }
 	  },
 	  "required": ["enabled"]
+	},
+	"logging": {
+	  "type": "object",
+	  "additionalProperties": false,
+	  "properties": {
+		"json": { "type": "boolean" },
+		"debug": { "type": "boolean" }
+	  },
+	  "required": ["json", "debug"]
+	},
+	"crds": {
+	  "type": "object",
+	  "additionalProperties": false,
+	  "properties": {
+		"upgradeJob": {
+		  "type": "object",
+		  "additionalProperties": false,
+		  "properties": {
+			"enabled": { "type": "boolean" },
+			"image": { "$ref": "#/$defs/image" },
+			"resources": { "$ref": "#/$defs/resources" }
+		  },
+		  "required": ["enabled", "image", "resources"]
+		}
+	  },
+	  "required": ["upgradeJob"]
 	},
 	"downscalePolicy": {
 	  "type": "object",

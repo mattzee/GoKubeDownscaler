@@ -1,0 +1,46 @@
+---
+title: webhookControllerTopologySpreadConstraints
+id: webhookControllerTopologySpreadConstraints
+globalReference: docs-helm-webhook-controller-topology-spread-constraints
+description: >
+  Learn how to spread the GoKubeDownscaler Webhook controller pods across zones or nodes using the
+  webhookControllerTopologySpreadConstraints Helm chart value.
+keywords:
+  [webhookControllerTopologySpreadConstraints, topologySpreadConstraints]
+---
+
+# webhookController.topologySpreadConstraints
+
+The `webhookController.topologySpreadConstraints` value spreads the webhook controller pods across failure domains such as zones or nodes.
+
+:::info
+
+The default value for `webhookController.topologySpreadConstraints` is:
+
+```yaml
+webhookController:
+  topologySpreadConstraints: []
+```
+
+:::
+
+The pods carry the label `application: <release name>-go-kube-downscaler-webhook`, which you can use in the `labelSelector`.
+
+:::tip[Example]
+
+```yaml
+webhookController:
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          application: my-release-go-kube-downscaler-webhook
+```
+
+With this configuration, Kubernetes tries to put the webhook pods in different zones, so losing one zone leaves a webhook pod running.
+
+:::
+
+For more information, see [the official Kubernetes documentation](https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/).

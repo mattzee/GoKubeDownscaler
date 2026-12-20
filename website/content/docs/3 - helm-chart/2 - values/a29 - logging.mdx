@@ -1,0 +1,42 @@
+---
+title: logging
+id: logging
+globalReference: docs-helm-logging
+description: >
+  Learn how to switch the GoKubeDownscaler and its webhook to JSON logs or debug logging using the
+  logging Helm chart value.
+keywords: [logging, json logs, debug]
+---
+
+# Logging
+
+The `logging` value sets how the GoKubeDownscaler and the [webhook controller](ref:docs-helm-webhook-controller-enabled) write their logs.
+Both components get the same settings.
+
+- `json` writes every log line as one JSON object, which log pipelines such as Loki or Elasticsearch can parse without extra rules.
+  It sets the [`--json-logs`](ref:docs-runtime-configuration#json-logs) runtime configuration.
+- `debug` logs at debug level, which shows each decision the components make.
+  It sets the [`--debug`](ref:docs-runtime-configuration#debug) runtime configuration.
+
+:::info
+
+The default values for `logging` are:
+
+```yaml
+logging:
+  json: false
+  debug: false
+```
+
+:::
+
+:::tip[Example]
+
+```yaml
+logging:
+  json: true
+```
+
+Both components now write JSON logs.
+
+:::

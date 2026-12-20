@@ -1,0 +1,61 @@
+---
+title: crds
+id: crds
+globalReference: docs-helm-crds
+description: >
+  Learn how the GoKubeDownscaler Helm chart keeps its CustomResourceDefinitions up to date on every
+  upgrade with the crds Helm chart value.
+keywords: [crds, crd, customresourcedefinition, upgrade]
+---
+
+# CRDs
+
+The chart ships the `DownscalePolicy` CustomResourceDefinition (CRD) in its `crds/` directory.
+Helm installs CRDs from that directory on the first install, but never updates them afterwards.
+Without help, a CRD in the cluster stays at the version of the chart it was first installed with.
+
+The `crds.upgradeJob` value runs a short-lived Job before every `helm install` and `helm upgrade`.
+The Job applies the chart's CRDs with `kubectl apply --server-side`, so the CRDs in the cluster always match the chart.
+The Job, its ConfigMap and its permissions are Helm hooks, and Helm deletes them once the Job succeeds.
+A failed Job is kept so you can read its logs.
+
+The Job's ServiceAccount can only `get` and `patch` the chart's own CRDs.
+It can also `create` CRDs, which Kubernetes cannot limit to names; that is needed when the chart was installed with `helm install --skip-crds`.
+
+:::info
+
+The default values for `crds` are:
+
+```yaml
+crds:
+  upgradeJob:
+    enabled: true
+    image:
+      repository: registry.k8s.io/kubectl
+      tag: v1.34.1
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
+```
+
+:::
+
+- `enabled` turns the Job on or off.
+  Turn it off if you manage the CRDs yourself, for example with `kubectl apply` or a GitOps tool.
+- `image` is the image the Job runs.
+  It needs `kubectl` as its entrypoint.
+  If your cluster pulls from a mirror, point `repository` at the mirror.
+- `resources` sets the requests and limits of the Job's container.
+
+The Job also uses the chart's `imagePullSecrets`, `priorityClassName`, `nodeSelector` and `tolerations`.
+
+:::tip
+
+Argo CD and other tools that render the chart with `helm template` apply the `crds/` directory themselves and keep it up to date.
+The Job runs there too, as a pre-sync hook, and applies the same files.
+
+:::
