@@ -287,7 +287,7 @@ It refuses to run unless the current context is `docker-desktop` or a `kind-*`
 cluster, so it cannot touch a shared cluster by mistake.
 The first run downloads
 every operator and image, so allow 15 to 20 minutes.
-Later runs take about 8 minutes.
+Later runs take about 13 minutes: the services start from scratch each time.
 
 #### Profiles: single or HA
 
@@ -338,18 +338,68 @@ needs at least 8 GB given to Docker Desktop
 | Variable                | Effect                                                                                                                                                                                                                              |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `E2E_PROFILE`           | `single` (default) or `ha`, see above                                                                                                                                                                                               |
-| `E2E_SKIP_SETUP=1`      | reuse what the last run installed and go straight to the tests; refused if the profile has changed                                                                                                                                  |
-| `E2E_TEARDOWN=1`        | remove everything the run installed when it finishes                                                                                                                                                                                |
+| `E2E_SKIP_SETUP=1`      | go straight to the tests on a cluster you set up yourself (sections 2 and 3b): a normal run removes its own downscaler and services at the end. Refused if the profile has changed                                                  |
+| `E2E_TEARDOWN=1`        | when the run finishes, also remove cert-manager and the operators. Without it, a run removes only the downscaler and the services                                                                                                   |
 | `E2E_IMAGE_BUILD=local` | build the downscaler on your machine, reusing its Go build cache, instead of with the release Dockerfile: much faster for repeat runs. Leave it unset in CI, where the e2e run is the only check of the Dockerfile before a release |
 | `E2E_DOWNSCALER_LOGS`   | also show the downscaler's own log: `info` for scale actions, warnings and errors, `debug` for every line                                                                                                                           |
 | `E2E_LOG_FILE`          | where to write the copy of the output (default `test/e2e/e2e.log`)                                                                                                                                                                  |
 
-For example, to rerun only the tests against a cluster that is already set up,
-with the downscaler's scale actions shown:
+For example, to rerun only the tests against a cluster you set up by hand
+(sections 2 and 3b), with the downscaler's scale actions shown:
 
 ```bash
 E2E_SKIP_SETUP=1 E2E_DOWNSCALER_LOGS=info go test -tags e2e -v -timeout 75m ./test/e2e/...
 ```
+
+#### What a run changes, and what it leaves behind
+
+A run starts from whatever state the cluster is in, puts in place what the
+tests need, and checks it before testing.
+
+**Installs are checked first.**
+cert-manager and the operators are installed or upgraded only when they are
+missing, at another version, or have other settings.
+The log says which: "already installed at 0.27.0 with these settings", or
+"is not installed; installing 0.27.0".
+Each one still has to show it is ready before the tests start.
+
+**The test namespace, services and downscaler are put back every run.**
+They are what the tests check, and an earlier run may have left a service
+scaled down or with a changed setting.
+The downscaler is rebuilt from your checkout, so the run always tests your code.
+If something is already deleting the test namespace, setup waits for that to
+finish, then creates it again.
+If the delete is stuck, setup stops and says what is holding it.
+
+**Helm installs charts; everything else goes through the Go client.**
+Helm runs as a command, so the suite installs the downscaler the same way this
+README tells users to.
+Manifests are applied, and readiness is checked, with the Go client, so an
+error names the object and its state, for example
+"deployment redis-operator/redis-operator after 5m0s (0 of 1 updated, 0 available, 1 in total)".
+
+**At the end, the downscaler and the services are removed.**
+Left running, the downscaler would keep scaling the test services, and the
+services hold about 4 GB of memory in the `single` profile.
+Both are removed when the tests finish, and also when you stop a run with
+Ctrl-C or a terminate signal.
+The test namespace stays, empty.
+A hard kill can't be caught, so the next run's setup copes with whatever is left.
+cert-manager and the operators stay: they are light, and other tools on the
+same cluster may use them.
+Because the services start from scratch, setup takes about 3 to 4 minutes,
+mostly waiting for Elasticsearch.
+
+**`E2E_TEARDOWN=1` removes everything.**
+It also removes cert-manager and the operators, leaving the cluster as it was
+before the first run.
+Section 5 lists the same steps by hand.
+
+**Run one at a time.**
+Every run uses the same namespace and downscaler, so two runs at once undo
+each other's changes and both fail.
+Check that nothing is running before you start one, in the terminal or in your
+editor's test view.
 
 #### Following a run
 

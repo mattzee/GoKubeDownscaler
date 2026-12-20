@@ -11,11 +11,17 @@
 //
 //	E2E_PROFILE=single|ha     one copy of each service (default), or three;
 //	                          see profile_test.go
-//	E2E_SKIP_SETUP=1          reuse what a previous run installed
+//	E2E_SKIP_SETUP=1          reuse the operators and services a previous run
+//	                          installed, with a downscaler and services you
+//	                          installed yourself: a normal run removes its own
+//	                          at the end
 //	E2E_SETUP_ONLY=operators  install the operators, check they are ready, and
 //	                          stop without running any test, for other tools
 //	                          that need the same operators on the cluster
-//	E2E_TEARDOWN=1            remove everything the run installed afterwards
+//	E2E_TEARDOWN=1            also remove cert-manager and the operators
+//	                          afterwards. Without it a run removes only the
+//	                          downscaler and the services, so the next run
+//	                          starts in about a minute instead of several
 //	E2E_IMAGE_BUILD=local     build the downscaler on this machine, with its Go
 //	                          build cache, and wrap it in a minimal image: much
 //	                          faster for repeat local runs. The default builds
@@ -98,12 +104,12 @@ func TestMain(m *testing.M) {
 	_, file, _, _ := runtime.Caller(0)
 	repoRoot = filepath.Join(filepath.Dir(file), "..", "..")
 
-	stopLog := teeOutput(logFilePath())
+	stopOutputCopy = teeOutput(logFilePath())
 
 	code := run(m)
 
 	progress("finished with exit code %d", code)
-	stopLog()
+	stopOutputCopy()
 	os.Exit(code)
 }
 
@@ -122,22 +128,20 @@ func run(m *testing.M) int {
 	}
 
 	if only := os.Getenv("E2E_SETUP_ONLY"); only != "" {
-		if only != "operators" {
-			fmt.Fprintf(os.Stderr, "e2e: E2E_SETUP_ONLY=%q is not supported; use operators\n", only)
-			return 1
-		}
-
-		if err := setUp(context.Background(), true); err != nil {
-			fmt.Fprintln(os.Stderr, "e2e setup:", err)
-			return 1
-		}
-
-		return 0
+		return setUpOnly(only)
 	}
 
 	progress("profile %s (testdata/%s)", active.name, active.namespaceFile)
 
 	if os.Getenv("E2E_SKIP_SETUP") != "1" {
+		// This run installs the downscaler and the services, so it removes them
+		// again at the end, also when the run is stopped. Deferred first, so it
+		// runs last: after the log streams below have stopped.
+		defer cleanUpAfterRun()
+
+		stopWatching := cleanUpOnStop()
+		defer stopWatching()
+
 		if err := setUp(context.Background(), false); err != nil {
 			fmt.Fprintln(os.Stderr, "e2e setup:", err)
 			return 1
@@ -173,6 +177,22 @@ func run(m *testing.M) int {
 	}
 
 	return code
+}
+
+// setUpOnly handles E2E_SETUP_ONLY: it installs the operators, checks they are
+// ready and runs no test.
+func setUpOnly(only string) int {
+	if only != "operators" {
+		fmt.Fprintf(os.Stderr, "e2e: E2E_SETUP_ONLY=%q is not supported; use operators\n", only)
+		return 1
+	}
+
+	if err := setUp(context.Background(), true); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e setup:", err)
+		return 1
+	}
+
+	return 0
 }
 
 var errNotLocal = errors.New("refusing to run against a context that is not a local cluster")
@@ -222,37 +242,45 @@ func setUp(ctx context.Context, operatorsOnly bool) error {
 	}{
 		{"helm repositories", true, helmRepos},
 		{"cert-manager", false, func() error {
-			return helmInstall("cert-manager", "jetstack/cert-manager", certManagerVersion, "cert-manager",
-				"--set", "crds.enabled=true", "--wait")
+			if err := helmInstall("cert-manager", "jetstack/cert-manager", certManagerVersion, "cert-manager",
+				"crds.enabled=true"); err != nil {
+				return err
+			}
+
+			return waitForReady(ctx,
+				deployment("cert-manager", "cert-manager"),
+				deployment("cert-manager", "cert-manager-cainjector"),
+				deployment("cert-manager", "cert-manager-webhook"),
+			)
 		}},
 		{"data namespace", true, func() error { return prepareNamespace(ctx) }},
-		{"RabbitMQ operator", true, func() error {
-			return kubectl("apply", "-f",
-				"https://github.com/rabbitmq/cluster-operator/releases/download/"+rabbitmqVersion+"/cluster-operator.yml")
-		}},
+		{"RabbitMQ operator", true, func() error { return installRabbitMQOperator(ctx) }},
 		{"ECK operator", true, func() error {
-			return helmInstall("elastic-operator", "elastic/eck-operator", eckVersion, "elastic-system", "--wait")
+			return helmInstall("elastic-operator", "elastic/eck-operator", eckVersion, "elastic-system")
 		}},
 		{"Redis operator", true, func() error {
-			return helmInstall("redis-operator", "ot-helm/redis-operator", redisVersion, "redis-operator", "--wait")
+			return helmInstall("redis-operator", "ot-helm/redis-operator", redisVersion, "redis-operator")
 		}},
 		{"CloudNativePG operator", true, func() error {
-			return helmInstall("cnpg", "cnpg/cloudnative-pg", cnpgVersion, "cnpg-system", "--wait")
+			return helmInstall("cnpg", "cnpg/cloudnative-pg", cnpgVersion, "cnpg-system")
 		}},
 		{"MongoDB Community operator", true, func() error {
 			return helmInstall("community-operator", "mongodb/community-operator", mongodbVersion, "mongodb-operator",
 				// Every namespace, so other tools sharing the cluster can run MongoDB
 				// in their own namespaces. They bring their own database service account.
-				"--set", "operator.watchNamespace=*", "--set", "database.namespace="+testNamespace, "--wait")
+				"operator.watchNamespace=*", "database.namespace="+testNamespace)
 		}},
 		{"operators ready", true, func() error {
-			return firstError(
-				kubectl("-n", "rabbitmq-system", "rollout", "status", "deploy/rabbitmq-cluster-operator", "--timeout=5m"),
-				kubectl("-n", "elastic-system", "rollout", "status", "statefulset/elastic-operator", "--timeout=5m"),
+			return waitForReady(ctx,
+				deployment("rabbitmq-system", "rabbitmq-cluster-operator"),
+				statefulSet("elastic-system", "elastic-operator"),
+				deployment("redis-operator", "redis-operator"),
+				deployment("cnpg-system", "cnpg-cloudnative-pg"),
+				deployment("mongodb-operator", "mongodb-kubernetes-operator"),
 			)
 		}},
 		{"sample workloads", false, func() error { return applyServices(ctx) }},
-		{"downscaler", false, deployDownscaler},
+		{"downscaler", false, func() error { return deployDownscaler(ctx) }},
 		{"downscaler access", false, func() error { return checkDownscalerAccess(ctx) }},
 	}
 
@@ -291,7 +319,7 @@ func applyServices(ctx context.Context) error {
 		return err
 	}
 
-	return kubectl("apply", "-n", testNamespace, "-f", filepath.Join(repoRoot, "test", "e2e", "testdata", active.namespaceFile))
+	return applyFile(ctx, filepath.Join(repoRoot, "test", "e2e", "testdata", active.namespaceFile), testNamespace)
 }
 
 // progress prints a timestamped line to stderr, which go test shows as it happens.
@@ -309,7 +337,7 @@ func since(start time.Time) time.Duration {
 // Docker image store, which Docker Desktop's cluster pulls from directly. The image is for this machine's own
 // architecture. It then applies the example DownscaleResources and installs the
 // chart from this checkout.
-func deployDownscaler() error {
+func deployDownscaler(ctx context.Context) error {
 	tag := fmt.Sprintf("e2e-%d", time.Now().Unix())
 	image := "gokubedownscaler"
 
@@ -326,11 +354,11 @@ func deployDownscaler() error {
 
 	// Helm installs the chart's CRDs only on the first install, never on an
 	// upgrade, so apply them first: an existing release still gets the current ones.
-	if err := kubectl("apply", "--server-side", "-f", filepath.Join(repoRoot, "deployments", "chart", "crds")); err != nil {
+	if err := applyFile(ctx, filepath.Join(repoRoot, "deployments", "chart", "crds"), ""); err != nil {
 		return err
 	}
 
-	if err := applyDownscaleResources(); err != nil {
+	if err := applyDownscaleResources(ctx); err != nil {
 		return err
 	}
 
@@ -347,15 +375,15 @@ func deployDownscaler() error {
 		return err
 	}
 
-	return waitForCustomResourceAccess()
+	return waitForCustomResourceAccess(ctx)
 }
 
 // applyDownscaleResources applies the chart's example DownscaleResources and the
 // ClusterRole that lets the downscaler scale their custom resources. They are
 // cluster-wide, so another downscaler in the cluster may use them as well:
-// applying them with kubectl instead of through the chart lets several installs
+// applying them directly instead of through the chart lets several installs
 // share them, in any order. This is the "created outside the chart" path.
-func applyDownscaleResources() error {
+func applyDownscaleResources(ctx context.Context) error {
 	chart := filepath.Join(repoRoot, "deployments", "chart")
 
 	render := exec.Command("helm", "template", "examples", chart,
@@ -367,33 +395,28 @@ func applyDownscaleResources() error {
 		return fmt.Errorf("render the example downscale resources: %w", err)
 	}
 
-	apply := exec.Command("kubectl", "--context", k8s.context, "apply", "--server-side",
-		"--field-manager=gokubedownscaler-e2e", "-f", "-")
-	apply.Stdin = bytes.NewReader(manifests)
-
-	if err := runCommand(apply); err != nil {
-		return err
+	if err := applyManifests(ctx, manifests, ""); err != nil {
+		return fmt.Errorf("the example downscale resources: %w", err)
 	}
 
-	return kubectl("apply", "--server-side", "--field-manager=gokubedownscaler-e2e",
-		"-f", filepath.Join(repoRoot, "test", "e2e", "testdata", "downscale-resources-rbac.yaml"))
+	return applyFile(ctx, filepath.Join(repoRoot, "test", "e2e", "testdata", "downscale-resources-rbac.yaml"), "")
 }
 
-// waitForCustomResourceAccess waits until Kubernetes has copied the labelled
+// waitForCustomResourceAccess waits until Kubernetes has copied the labeled
 // ClusterRole's rules into the release's aggregated ClusterRole, which it does
 // shortly after the release creates it.
-func waitForCustomResourceAccess() error {
+func waitForCustomResourceAccess(ctx context.Context) error {
 	name := deploymentName + "-custom-resources"
 	deadline := time.Now().Add(time.Minute)
 
 	for {
-		role, err := k8s.kube.RbacV1().ClusterRoles().Get(context.Background(), name, metav1.GetOptions{})
+		role, err := k8s.kube.RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
 		if err == nil && len(role.Rules) > 0 {
 			return nil
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("ClusterRole %s has no aggregated rules after a minute (err: %v)", name, err)
+			return fmt.Errorf("ClusterRole %s has no aggregated rules after a minute (err: %w)", name, err)
 		}
 
 		time.Sleep(2 * time.Second)
@@ -429,6 +452,7 @@ func buildLocalImage(ref string) error {
 	build := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w",
 		"-o", filepath.Join(dir, "gokubedownscaler"), "./cmd/kubedownscaler")
 	build.Dir = repoRoot
+
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
 
 	if err := runCommand(build); err != nil {
@@ -468,27 +492,6 @@ func tearDown() {
 		"https://github.com/rabbitmq/cluster-operator/releases/download/"+rabbitmqVersion+"/cluster-operator.yml")
 }
 
-func helmRepos() error {
-	for _, repo := range [][2]string{
-		{"jetstack", "https://charts.jetstack.io"},
-		{"elastic", "https://helm.elastic.co"},
-		{"ot-helm", "https://ot-container-kit.github.io/helm-charts"},
-		{"cnpg", "https://cloudnative-pg.github.io/charts"},
-		{"mongodb", "https://mongodb.github.io/helm-charts"},
-	} {
-		if err := helm("repo", "add", repo[0], repo[1], "--force-update"); err != nil {
-			return err
-		}
-	}
-
-	return helm("repo", "update")
-}
-
-func helmInstall(name, chart, version, namespace string, extra ...string) error {
-	args := append([]string{"upgrade", "--install", name, chart, "--version", version, "-n", namespace, "--create-namespace"}, extra...)
-	return helm(args...)
-}
-
 func helm(args ...string) error {
 	if args[0] != "repo" {
 		args = append([]string{"--kube-context", k8s.context}, args...)
@@ -499,13 +502,6 @@ func helm(args ...string) error {
 
 func kubectl(args ...string) error {
 	return command("kubectl", append([]string{"--context", k8s.context}, args...)...)
-}
-
-func kubectlApplyStdin(manifest string) error {
-	cmd := exec.Command("kubectl", "--context", k8s.context, "apply", "-f", "-")
-	cmd.Stdin = strings.NewReader(manifest)
-
-	return runCommand(cmd)
 }
 
 func command(name string, args ...string) error {

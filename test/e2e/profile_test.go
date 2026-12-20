@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,23 +88,37 @@ func namespaceProfile(ctx context.Context) string {
 // prepareNamespace creates the test namespace labeled with the active
 // profile, first deleting it if it was set up with another profile.
 func prepareNamespace(ctx context.Context) error {
+	if err := waitForNamespaceDeletion(ctx); err != nil {
+		return err
+	}
+
 	if was := namespaceProfile(ctx); was != "" && was != active.name {
 		// The namespace stays, with the downscaler's permissions in it; only the
 		// services and their storage go, since some operators (RabbitMQ among
 		// them) refuse to shrink a cluster in place.
 		progress("the test namespace was set up for profile %q; removing its services to set up %q", was, active.name)
 
-		if err := firstError(
-			kubectl("delete", "-n", testNamespace, "--ignore-not-found", "--wait=true", "--timeout=10m",
-				"-f", filepath.Join(repoRoot, "test", "e2e", "testdata", profiles[was].namespaceFile)),
-			kubectl("delete", "pvc", "--all", "-n", testNamespace, "--wait=true", "--timeout=5m"),
-		); err != nil {
+		if err := removeServices(ctx, profiles[was].namespaceFile); err != nil {
 			return err
 		}
 	}
 
-	return kubectlApplyStdin(fmt.Sprintf("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: %s\n",
+	return applyString(ctx, fmt.Sprintf("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: %s\n",
 		testNamespace, profileLabel, active.name))
+}
+
+// waitForNamespaceDeletion waits for the test namespace to finish going when
+// something has already started deleting it. Applying it meanwhile reports
+// "unchanged", and the later steps then fail with "namespace not found".
+func waitForNamespaceDeletion(ctx context.Context) error {
+	ns, err := k8s.kube.CoreV1().Namespaces().Get(ctx, testNamespace, metav1.GetOptions{})
+	if err != nil || ns.DeletionTimestamp == nil {
+		return nil //nolint:nilerr // a missing namespace is created by the next step
+	}
+
+	progress("the test namespace is being deleted; waiting for that to finish before creating it again")
+
+	return waitForNamespaceGone(ctx, testNamespace)
 }
 
 // checkSkippedSetup refuses E2E_SKIP_SETUP=1 when the namespace was set up
