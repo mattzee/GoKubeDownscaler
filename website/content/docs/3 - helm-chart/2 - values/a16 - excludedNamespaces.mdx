@@ -18,13 +18,19 @@ When `excludedNamespaces` is empty, the chart defaults to excluding `kube-system
 (the namespace where the chart is installed).
 When running the binary standalone (outside the chart), the built-in defaults are `kube-system` and `kube-downscaler`.
 
-Explicit default in `values.yaml`:
+The default in `values.yaml` is:
 
 ```yaml
-excludedNamespaces:
-  - kube-downscaler
-  - kube-system
+excludedNamespaces: []
 ```
+
+:::
+
+:::caution[Upgrading]
+
+Before this change, the default was `[kube-downscaler, kube-system]`.
+If you installed the chart into a namespace other than `kube-downscaler` and relied on that namespace being excluded,
+set `excludedNamespaces` to the old list.
 
 :::
 

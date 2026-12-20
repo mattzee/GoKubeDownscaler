@@ -1,3 +1,23 @@
+GoKubeDownscaler {{ .Chart.AppVersion }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+{{- if .Values.constrainedNamespaces }}
+It scales workloads in these namespaces only: {{ join ", " .Values.constrainedNamespaces }}.
+{{- else }}
+It scales workloads in every namespace except: {{ join ", " (coalesce .Values.excludedNamespaces (list .Release.Namespace "kube-system")) }}.
+{{- end }}
+Resources it scales: {{ join ", " .Values.includedResources }}.
+{{- if .Values.webhookController.enabled }}
+The webhook is enabled ({{ .Values.webhookController.replicaCount }} replicas).
+{{- end }}
+
+Check that it is running:
+
+  kubectl --namespace {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl --namespace {{ .Release.Namespace }} logs deployment/{{ include "go-kube-downscaler.fullname" . }}
+
+Nothing is scaled until a schedule is set, either in configMap.extraConfig (for example DEFAULT_UPTIME)
+or with downscaler/uptime and similar annotations on namespaces and workloads.
+Docs: https://kube-downscaler.io/docs
 
 {{- /*
 Print per-resource warnings when installing with constrained namespaces and the chart is configured to deploy

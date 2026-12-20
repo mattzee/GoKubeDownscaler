@@ -179,9 +179,8 @@ tolerations: []
 
 affinity: {}
 
-excludedNamespaces:
-  - kube-downscaler
-  - kube-system
+# When empty, the chart excludes kube-system and the namespace it is installed in
+excludedNamespaces: []
 
 configMap:
   name: go-kube-downscaler
@@ -396,6 +395,8 @@ webhookController:
       # Narrow this to your control plane where you can
       cidrs:
         - 0.0.0.0/0
+    # Cluster DNS. With NodeLocal DNSCache, the pods query a node-local address instead,
+    # so add an extraEgress rule for it (usually 169.254.20.10/32 on port 53).
     dns:
       namespaceSelector:
         kubernetes.io/metadata.name: kube-system

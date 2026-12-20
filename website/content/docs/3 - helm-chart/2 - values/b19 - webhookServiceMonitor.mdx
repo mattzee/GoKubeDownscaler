@@ -14,7 +14,8 @@ A `ServiceMonitor` is a custom resource used by Prometheus Operator to scrape me
 When `webhookController.serviceMonitor.enabled` is `true`, the chart creates a Service in front of the webhook metrics port
 and a ServiceMonitor that scrapes it.
 
-Use either the ServiceMonitor or the [PodMonitor](ref:docs-webhook-pod-monitor), not both, or Prometheus scrapes every pod twice.
+Use either the ServiceMonitor or the [PodMonitor](ref:docs-webhook-pod-monitor), not both.
+The chart refuses to render with both turned on, because Prometheus would scrape every pod twice.
 [`metrics.enabled`](ref:docs-helm-metrics) must be `true`.
 
 The following fields can be customized:

@@ -3,35 +3,59 @@
 This is the official Helm Chart for the `GoKubeDownscaler`, a controller that automatically scales Kubernetes
 workloads down to zero during inactive periods to optimize cloud costs.
 
-In order to install the GoKubeDownscaler using our Helm Chart
-you only need to have Helm installed on a system and have access to a Kubernetes cluster in some kind of way.
+You need Helm 3 and a Kubernetes cluster running 1.30 or later.
 
 ## Installation
 
-The installation is quite simple.
-
-All you have to is install our chart from the GitHub registry by running:
+Install the chart from the GitHub registry:
 
 ```bash
-helm upgrade -i gokubedownscaler oci://ghcr.io/caas-team/charts/go-kube-downscaler
+helm upgrade -i go-kube-downscaler oci://ghcr.io/caas-team/charts/go-kube-downscaler \
+  --namespace kube-downscaler --create-namespace
 ```
 
-You can also alternatively add our helm chart repo in order to install the chart.
+Or add the Helm repository first:
 
 ```bash
 helm repo add caas-team https://caas-team.github.io/helm-charts/
+helm install go-kube-downscaler caas-team/go-kube-downscaler --namespace kube-downscaler --create-namespace
 ```
 
-This will add all of our published Helm Charts to a local Helm repo named caas-team.
+After the install, the chart prints how to check that the downscaler is running.
+It doesn't scale anything until you set a schedule, either with the `downscaler/uptime` and similar annotations
+or with `DEFAULT_UPTIME` in `configMap.extraConfig`.
 
-After that you just need to run the following command:
+## What The Chart Installs
 
-```bash
-helm install go-kube-downscaler caas-team/go-kube-downscaler
-```
+- The downscaler Deployment, with a ClusterRole, or a Role per namespace when you set `constrainedNamespaces`.
+- The `DownscalePolicy` CustomResourceDefinition from `crds/`, on the first install.
+- Optionally the admission webhook (`webhookController.enabled`), which checks workloads as they are created and updated.
 
-## Customizing Your Installation
+The chart doesn't need cluster-admin.
+The [permissions page](https://kube-downscaler.io/docs/helm-chart/permissions) lists every object it creates
+and the rights the installer needs for each mode.
 
-Our Helm Chart offers a lot of customizable values for your installation of the GoKubeDownscaler.
+## Values You'll Most Likely Change
 
-You can find information on how to adjust the chart to your needs on our [helm documentation page](https://kube-downscaler.io/docs/helm-chart).
+| Value                       | Default         | What it does                                                                     |
+| --------------------------- | --------------- | -------------------------------------------------------------------------------- |
+| `includedResources`         | `[deployments]` | Kinds of workloads the downscaler scales                                         |
+| `excludedNamespaces`        | `[]`            | Namespaces it never touches. Empty means `kube-system` and the release namespace |
+| `constrainedNamespaces`     | `[]`            | Limit the downscaler to these namespaces, with namespaced Roles only             |
+| `configMap.extraConfig`     | `""`            | Extra settings, such as `DEFAULT_UPTIME` or `DOWNSCALE_PERIOD`                   |
+| `arguments`                 | `[]`            | Flags for both the downscaler and the webhook, such as `--dry-run=true`          |
+| `extraArguments`            | `[]`            | Flags for the downscaler only, such as `--interval=60s`                          |
+| `downscalePolicy.enabled`   | `false`         | Let teams set schedules with `DownscalePolicy` objects                           |
+| `webhookController.enabled` | `false`         | Deploy the admission webhook                                                     |
+| `metrics.enabled`           | `false`         | Expose Prometheus metrics                                                        |
+| `logging.json`              | `false`         | Write JSON logs                                                                  |
+
+Every value is documented on the [Helm chart pages](https://kube-downscaler.io/docs/helm-chart) of the website,
+and `values.schema.json` rejects misspelled keys.
+
+## Upgrading
+
+Helm never updates CRDs after the first install.
+Apply the files in `crds/` before upgrading, let Argo CD or Flux manage them, or turn on `crds.upgradeJob.enabled`.
+
+The chart's selectors use the `application` label and stay the same across upgrades.

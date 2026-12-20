@@ -56,6 +56,21 @@ webhookController:
   Narrow this to your control plane where you can.
 - `dns` selects the cluster DNS pods.
   Change it if your DNS pods have other labels.
+  With NodeLocal DNSCache, the pods send DNS queries to a node-local address, usually `169.254.20.10`, which no pod selector matches.
+  Add an `extraEgress` rule for it:
+
+  ```yaml
+  extraEgress:
+    - to:
+        - ipBlock:
+            cidr: 169.254.20.10/32
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+  ```
+
 - `metricsFrom` lists the peers allowed to scrape the metrics port, in NetworkPolicy `from` format.
 - `extraIngress` and `extraEgress` are extra rules added to the NetworkPolicy as they are.
 
