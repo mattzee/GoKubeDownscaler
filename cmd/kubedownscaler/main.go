@@ -235,29 +235,14 @@ func startScanning(
 		currentNamespaceToMetrics, err := runCycle(
 			client, ctx, scopeDefault, scopeCli, scopeEnv, config, downscalerMetrics, previousNamespacesToMetrics,
 		)
-		switch {
-		case err != nil && ctx.Err() != nil:
-			slog.Info("stopped scanning", "reason", context.Cause(ctx))
-			return nil
-		case err != nil && config.Once:
-			return err
-		case err != nil:
-			// A failed cycle is retried at the next interval instead of ending the
-			// process: the cause is often outside the downscaler and clears on its own,
-			// such as a constrained namespace being deleted and recreated, which also
-			// deletes and later restores the Role the downscaler lists it with.
-			// The cycle does not count as completed, so the liveness probe reports
-			// stale if no cycle succeeds within the stale threshold.
-			slog.Error("scan cycle failed, retrying at the next interval", "error", err, "interval", config.Interval.String())
-		default:
+		if err == nil {
 			tracker.CycleCompleted()
 
 			previousNamespacesToMetrics = currentNamespaceToMetrics
+		}
 
-			if config.Once {
-				slog.Debug("once is set to true, exiting")
-				return nil
-			}
+		if stop, stopErr := stopAfterCycle(ctx, config, err); stop {
+			return stopErr
 		}
 
 		slog.Debug("waiting until next scan", "interval", config.Interval.String())
@@ -268,6 +253,35 @@ func startScanning(
 			return nil
 		case <-time.After(config.Interval):
 		}
+	}
+}
+
+// stopAfterCycle reports whether scanning stops after a cycle that returned err, and the error to stop with.
+func stopAfterCycle(ctx context.Context, config *runtimeConfiguration, err error) (bool, error) {
+	select {
+	case <-ctx.Done():
+		slog.Info("stopped scanning", "reason", context.Cause(ctx))
+		return true, nil
+	default:
+	}
+
+	switch {
+	case err != nil && config.Once:
+		return true, err
+	case err != nil:
+		// A failed cycle is retried at the next interval instead of ending the
+		// process: the cause is often outside the downscaler and clears on its own,
+		// such as a constrained namespace being deleted and recreated, which also
+		// deletes and later restores the Role the downscaler lists it with.
+		// The cycle does not count as completed, so the liveness probe reports
+		// stale if no cycle succeeds within the stale threshold.
+		slog.Error("scan cycle failed, retrying at the next interval", "error", err, "interval", config.Interval.String())
+		return false, nil
+	case config.Once:
+		slog.Debug("once is set to true, exiting")
+		return true, nil
+	default:
+		return false, nil
 	}
 }
 
@@ -330,7 +344,8 @@ func runCycle(
 			defer waitGroup.Done()
 
 			processWorkload(
-				workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, policies, currentNamespaceToMetrics, config, downscalerMetrics,
+				workload, client, ctx, scopeDefault, scopeCli, scopeEnv, namespaceScopes, policies,
+				currentNamespaceToMetrics, config, downscalerMetrics,
 			)
 		}(workload)
 	}
