@@ -1,4 +1,5 @@
-{{- if .Values.webhookController.enabled }}
+{{- /* The Role covers the TLS Secret and the cert rotation Lease, so cert-manager setups don't need it */}}
+{{- if and .Values.webhookController.enabled (not .Values.webhookController.certManager.enabled) }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

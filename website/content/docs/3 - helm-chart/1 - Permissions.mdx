@@ -17,6 +17,69 @@ the Helm Chart will create roles for each listed namespace.
 
 Otherwise it will always create a cluster role with the needed permissions.
 
+## Permissions Needed To Install
+
+Installing the chart doesn't need cluster-admin.
+What it does need depends on which features you turn on, because some of them create cluster-scoped objects.
+
+Kubernetes only lets you create a Role or ClusterRole if you already hold every permission it grants,
+and only lets you bind one under the same rule.
+So the identity that installs the chart needs the permissions listed on this page for the GoKubeDownscaler itself,
+plus the rights to create the objects below.
+None of the chart's roles use wildcards, `escalate`, `bind` or `impersonate`, and the installer doesn't need them either.
+
+### Objects The Chart Creates
+
+| Object                                                                                    | Scope                                     | When                                            |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------- |
+| Deployment, ServiceAccount, ConfigMap                                                     | release namespace                         | always                                          |
+| Role and RoleBinding                                                                      | each namespace in `constrainedNamespaces` | constrained mode                                |
+| ClusterRole and ClusterRoleBinding for the downscaler                                     | cluster                                   | without `constrainedNamespaces`                 |
+| Role and RoleBinding for leader election                                                  | release namespace                         | `replicaCount` above 1                          |
+| CustomResourceDefinitions in `crds/`                                                      | cluster                                   | on first install, unless you pass `--skip-crds` |
+| Deployment, Service, ServiceAccount, Role and RoleBinding for the webhook                 | release namespace                         | `webhookController.enabled`                     |
+| ClusterRole, ClusterRoleBinding and MutatingWebhookConfiguration for the webhook          | cluster                                   | `webhookController.enabled`                     |
+| cert-manager Certificates and Issuers                                                     | release namespace                         | `webhookController.certManager.enabled`         |
+| PodDisruptionBudget, PodMonitor, ServiceMonitor, PrometheusRule, NetworkPolicy            | release namespace                         | when you turn them on                           |
+| ClusterRoles that aggregate into `admin`, `edit` and `view`                               | cluster                                   | `downscalePolicy.aggregateToDefaultRoles`       |
+| MutatingAdmissionPolicies, ValidatingAdmissionPolicies and their bindings                 | cluster                                   | `annotationsCompliance`                         |
+| GatewayClass and IngressClass                                                             | cluster                                   | `deployExtraResources`                          |
+| Job, ConfigMap, ServiceAccount, ClusterRole and ClusterRoleBinding of the CRD upgrade Job | release namespace and cluster             | `crds.upgradeJob.enabled`                       |
+
+Helm also stores each release as a Secret in the release namespace, so the installer needs to manage Secrets there.
+
+### Constrained Mode Without Cluster-Wide Rights
+
+With [`constrainedNamespaces`](ref:docs-helm-constrained-namespaces) set, the webhook off and the CRDs already installed by a cluster administrator,
+the chart only creates namespaced objects.
+Install it with:
+
+```bash
+helm install go-kube-downscaler <chart> --namespace <release namespace> --skip-crds \
+  --set constrainedNamespaces='{team-a,team-b}'
+```
+
+The installer then needs:
+
+- in the release namespace: rights to manage Deployments, ServiceAccounts, ConfigMaps, Secrets, Roles and RoleBindings
+- in each namespace in `constrainedNamespaces`: rights to manage Roles and RoleBindings, plus the workload permissions further down this page,
+  so that Kubernetes lets it grant them to the GoKubeDownscaler
+
+Leave `webhookController.enabled`, `crds.upgradeJob.enabled`, `annotationsCompliance`, `deployExtraResources` and
+`downscalePolicy.aggregateToDefaultRoles` off; each of them needs cluster-wide rights.
+
+### Cluster-Wide Mode
+
+Without `constrainedNamespaces`, the installer also needs to create ClusterRoles and ClusterRoleBindings,
+and to hold the permissions on this page across the cluster.
+Creating the CRDs on the first install needs `create` on `customresourcedefinitions`; pass `--skip-crds` if an administrator installs them.
+
+### With The Webhook
+
+The webhook adds a ClusterRole, a ClusterRoleBinding and a MutatingWebhookConfiguration,
+so the installer needs rights to manage `mutatingwebhookconfigurations` and to hold the
+[webhook controller permissions](#webhook-controller-permissions).
+
 ## Default Permissions
 
 By default the GoKubeDownscaler will always have the following permissions if it is installed via our Helm Chart:
@@ -67,9 +130,17 @@ If the webhook controller is enabled, it gets `get`, `list` and `watch` permissi
 
 ## Webhook Controller Permissions
 
-When the webhook controller uses internal certificate rotation (the default when cert-manager is not used),
-it can `get`, `patch` and `update` only the MutatingWebhookConfiguration of its own release, to write the CA bundle into it.
-It can also `get` and `list` namespaces; with [`metrics.enabled`](ref:docs-helm-metrics) it lists them to drop the metrics of deleted namespaces.
+The webhook can `get` and `list` namespaces; with [`metrics.enabled`](ref:docs-helm-metrics) it lists them to drop the metrics of deleted namespaces.
+
+When the webhook controller uses internal certificate rotation (the default when cert-manager is not used), it also gets:
+
+- `get`, `patch` and `update` on the MutatingWebhookConfiguration of its own release, to write the CA bundle into it,
+  and `list` and `watch` on MutatingWebhookConfigurations
+- in the release namespace, `get`, `update` and `patch` on its TLS Secret, and `create`, `list` and `watch` on Secrets
+- in the release namespace, Leases and Events for electing the replica that rotates the certificate
+
+The certificate library watches Secrets across the whole namespace, so the webhook can read every Secret in the release namespace.
+Install the chart in a namespace of its own, or use cert-manager, which removes the Secret and Lease permissions.
 
 ## CRD Upgrade Job Permissions
 
