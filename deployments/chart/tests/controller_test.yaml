@@ -2,6 +2,7 @@ suite: controller
 templates:
   - deployment.yaml
   - configmap.yaml
+  - webhookdeployment.yaml
 release:
   name: gkd
   namespace: downscaler
@@ -82,8 +83,12 @@ tests:
           value: ghcr.io/caas-team/gokubedownscaler@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
   - it: names the ConfigMap after the release and mounts that name
+    set:
+      webhookController.enabled: true
     asserts:
       - template: configmap.yaml
         equal: { path: metadata.name, value: gkd-go-kube-downscaler }
       - template: deployment.yaml
+        equal: { path: 'spec.template.spec.containers[0].envFrom[0].configMapRef.name', value: gkd-go-kube-downscaler }
+      - template: webhookdeployment.yaml
         equal: { path: 'spec.template.spec.containers[0].envFrom[0].configMapRef.name', value: gkd-go-kube-downscaler }

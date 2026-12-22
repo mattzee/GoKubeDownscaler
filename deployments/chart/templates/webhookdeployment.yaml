@@ -67,7 +67,7 @@ spec:
           {{- end }}
           envFrom:
             - configMapRef:
-                name: {{ .Values.configMap.name }}
+                name: {{ include "go-kube-downscaler.configMapName" . }}
                 optional: true
           env:
             {{- with .Values.webhookController.extraEnv }}
