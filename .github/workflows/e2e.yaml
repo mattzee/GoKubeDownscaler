@@ -58,6 +58,7 @@ jobs:
           - { name: ha, setup: ha, tests: "" }
           # The tests that install the downscaler in other ways.
           - { name: installations, setup: single, tests: own-namespace }
+          - { name: old-eck, setup: single, tests: "!own-namespace", eck: 3.4.1, more: --focus=Elasticsearch }
     timeout-minutes: 75
     env:
       # The suite only runs against a context named docker-desktop or kind-*.
@@ -95,8 +96,14 @@ jobs:
       - name: Vet e2e tests
         run: go vet -tags e2e ./test/e2e/...
 
+      - name: Use an older ECK operator
+        if: ${{ matrix.eck }}
+        run: |
+          sed -i 's/\(eckVersion *= \)"[^"]*"/\1"${{ matrix.eck }}"/' test/e2e/main_test.go
+          grep eckVersion test/e2e/main_test.go
+
       - name: Run e2e tests
-        run: make test-e2e-${{ matrix.setup }} GINKGO_FLAGS="--github-output --label-filter=${{ matrix.tests }}"
+        run: make test-e2e-${{ matrix.setup }} GINKGO_FLAGS="--github-output --label-filter=${{ matrix.tests }} ${{ matrix.more }}"
 
       # Lists every test on the run's summary page. The step above already fails
       # the job when a test does.
