@@ -6,12 +6,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 )
 
 // These tests cover what can happen in a cluster while everything is scaled
@@ -35,8 +37,6 @@ func staysDownWhateverHappens() {
 		Expect(diffSnapshots(before, snapshot(ctx))).To(BeEmpty())
 	})
 
-	// The one that stops hands over before it exits. This doesn't show what
-	// happens when it crashes: then the other one has to wait for the lease.
 	It("stays down when the second downscaler takes over", func(ctx SpecContext) {
 		why("The one that takes over has to carry on, not start again")
 		needsOwnInstallation()
@@ -49,22 +49,39 @@ func staysDownWhateverHappens() {
 		By("stop " + first)
 		Expect(k8s.kube.CoreV1().Pods(downscalerNamespace).Delete(ctx, first, metav1.DeleteOptions{})).To(Succeed())
 
-		var second string
+		// It hands over before it exits, so this is quick.
+		second := takenOverFrom(ctx, first)
 
-		Eventually(ctx, func(g Gomega, ctx context.Context) {
-			var err error
-
-			second, err = leaseHolder(ctx)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(second).NotTo(Or(BeEmpty(), Equal(first)))
-		}).WithTimeout(scaleTimeout).WithPolling(checkInterval).Should(Succeed())
-
-		By(second + " took over")
-		Eventually(ctx, func(ctx context.Context) (string, error) { return podLogs(ctx, second) }).
-			WithTimeout(scaleTimeout).WithPolling(checkInterval).
-			Should(ContainSubstring("successfully scanned all workloads"))
 		staysTrue(ctx, everythingDown()...)
 		Expect(diffSnapshots(before, snapshot(ctx))).To(BeEmpty())
+
+		By("wait until there are two downscalers again")
+		Expect(waitForReady(ctx, deployment(downscalerNamespace, deploymentName))).To(Succeed())
+
+		// Freezing it is like losing its node: it can't hand over, so the other
+		// one has to wait until the lease runs out.
+		signalDownscaler(ctx, second, "STOP")
+		third := takenOverFrom(ctx, second)
+
+		staysTrue(ctx, everythingDown()...)
+
+		// It still thinks it is the active one, until it can't renew the lease.
+		signalDownscaler(ctx, second, "CONT")
+		waitUntilRestarted(ctx, second)
+
+		// Kubernetes starts it again, and it carries on.
+		signalDownscaler(ctx, third, "KILL")
+		waitUntilRestarted(ctx, third)
+		activeDownscaler(ctx)
+
+		settles(ctx, everythingDown()...)
+		Expect(diffSnapshots(before, snapshot(ctx))).To(BeEmpty())
+
+		// Those restarts were ours.
+		restarts, err := downscalerRestarts(ctx)
+		Expect(err).NotTo(HaveOccurred())
+
+		shared.Restarts = restarts
 	})
 
 	// Applying the file is what both of them do: it puts back every setting in
@@ -211,4 +228,93 @@ func activeDownscaler(ctx context.Context) string {
 	}).WithTimeout(scaleTimeout).WithPolling(checkInterval).Should(Succeed())
 
 	return holder
+}
+
+// takenOverFrom waits until another downscaler holds the lease and has scanned
+// everything, and returns its name.
+func takenOverFrom(ctx context.Context, old string) string {
+	GinkgoHelper()
+
+	var holder string
+
+	Eventually(ctx, func(g Gomega, ctx context.Context) {
+		var err error
+
+		holder, err = leaseHolder(ctx)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(holder).NotTo(Or(BeEmpty(), Equal(old)))
+	}).WithTimeout(scaleTimeout).WithPolling(checkInterval).Should(Succeed())
+
+	By(holder + " took over")
+	Eventually(ctx, func(ctx context.Context) (string, error) { return podLogs(ctx, holder) }).
+		WithTimeout(scaleTimeout).WithPolling(checkInterval).
+		Should(ContainSubstring("successfully scanned all workloads"))
+
+	return holder
+}
+
+// signalDownscaler sends a signal to the downscaler in a pod. Its image has no
+// shell, and nothing inside a container can freeze or kill its main process, so
+// a pod that sees every process on the node does it.
+func signalDownscaler(ctx context.Context, name, signal string) {
+	GinkgoHelper()
+	By("send " + signal + " to " + name)
+
+	pod, err := k8s.kube.CoreV1().Pods(downscalerNamespace).Get(ctx, name, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(pod.Status.ContainerStatuses).NotTo(BeEmpty())
+
+	_, container, _ := strings.Cut(pod.Status.ContainerStatuses[0].ContainerID, "://")
+	Expect(container).NotTo(BeEmpty())
+
+	script := fmt.Sprintf(`sent=1
+for process in /proc/[0-9]*; do
+  if grep -qs %s "$process/cgroup"; then kill -%s "${process#/proc/}" && sent=0; fi
+done
+exit $sent`, container, signal)
+
+	pods := k8s.kube.CoreV1().Pods(downscalerNamespace)
+	sender, err := pods.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "send-signal-"},
+		Spec: corev1.PodSpec{
+			NodeName:      pod.Spec.NodeName,
+			HostPID:       true,
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name:            "send-signal",
+				Image:           "quay.io/opstree/redis:v8.2.9", // the services use it too
+				Command:         []string{"sh", "-c", script},
+				SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true), RunAsUser: ptr.To(int64(0))},
+			}},
+		},
+	}, metav1.CreateOptions{})
+	Expect(err).NotTo(HaveOccurred())
+
+	Eventually(ctx, func(ctx context.Context) (corev1.PodPhase, error) {
+		now, err := pods.Get(ctx, sender.Name, metav1.GetOptions{})
+		if err != nil {
+			return "", err
+		}
+
+		return now.Status.Phase, nil
+	}).WithTimeout(scaleTimeout).WithPolling(checkInterval).
+		Should(Or(Equal(corev1.PodSucceeded), Equal(corev1.PodFailed)))
+
+	done, err := pods.Get(ctx, sender.Name, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(done.Status.Phase).To(Equal(corev1.PodSucceeded), "found no process of %s to signal", name)
+	Expect(pods.Delete(ctx, sender.Name, metav1.DeleteOptions{})).To(Succeed())
+}
+
+// waitUntilRestarted waits until Kubernetes started a downscaler again.
+func waitUntilRestarted(ctx context.Context, name string) {
+	GinkgoHelper()
+	By("wait until " + name + " has restarted")
+
+	Eventually(ctx, func(g Gomega, ctx context.Context) {
+		pod, err := k8s.kube.CoreV1().Pods(downscalerNamespace).Get(ctx, name, metav1.GetOptions{})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(restartCount(pod)).To(BeNumerically(">", 0))
+		g.Expect(pod.Status.ContainerStatuses).To(HaveEach(HaveField("Ready", true)))
+	}).WithTimeout(scaleTimeout).WithPolling(checkInterval).Should(Succeed())
 }
