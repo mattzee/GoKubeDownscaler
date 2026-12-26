@@ -260,8 +260,9 @@ func staysTrue(ctx context.Context, groups ...checkGroup) {
 }
 
 // settleTimeout is how long an operator gets to finish work it started before
-// the downscaler told it to leave a service alone. That can undo the scaling once.
-const settleTimeout = 30 * time.Second
+// the downscaler told it to leave a service alone. That can undo the scaling once,
+// and Kubernetes can take 30 seconds to stop a pod that has only just started.
+const settleTimeout = time.Minute
 
 // settles waits until every check has held for three scans in a row.
 func settles(ctx context.Context, groups ...checkGroup) {

@@ -149,14 +149,16 @@ func (s service) picksUpChanges(statefulSets []string, change func(ctx context.C
 	It("comes back with the new settings after a change during downtime", func(ctx SpecContext) {
 		why("People deploy in the evening too")
 		s.annotate(ctx, map[string]any{forceDowntime: "true"})
-		waitFor(ctx, scaleTimeout, s.down()...)
 
-		// An operator can wait for these before it looks at the new settings.
-		waitFor(ctx, scaleTimeout, single(podsGone(s.targets...)))
+		// Work the operator started before the scale down can still bring a pod
+		// back once. Let that pass, so what happens next is because of the change.
+		down := append(s.down(), single(podsGone(s.targets...)))
+		waitFor(ctx, scaleTimeout, down...)
+		settlesWithin(ctx, scaleTimeout, down...)
 
 		By("change its settings")
 		Expect(change(ctx)).To(Succeed())
-		settles(ctx, append(s.down(), single(podsGone(s.targets...)))...)
+		staysTrue(ctx, down...)
 
 		s.annotate(ctx, map[string]any{forceDowntime: nil, forceUptime: "true"})
 		waitFor(ctx, scaleTimeout, s.up()...)
