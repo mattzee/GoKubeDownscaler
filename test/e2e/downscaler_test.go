@@ -42,6 +42,7 @@ type installation struct {
 	arguments      []string          // besides the ones the tests always need
 	env            map[string]string // for the downscaler
 	webhook        bool
+	noHealthCheck  bool // Kubernetes doesn't restart a downscaler that hangs
 }
 
 // deployDownscaler builds the images with Buildx, as the release workflow does
@@ -160,6 +161,10 @@ func (i *installation) settings(ctx context.Context) ([]string, error) {
 			"webhookController.enabled=true",
 			"webhookController.image.repository="+webhookComponent.image,
 			"webhookController.image.tag="+shared.Tags[webhookComponent.image])
+	}
+
+	if i.noHealthCheck {
+		settings = append(settings, "healthProbes.livenessProbe.enabled=false")
 	}
 
 	return settings, nil

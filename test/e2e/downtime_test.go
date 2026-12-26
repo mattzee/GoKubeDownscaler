@@ -40,7 +40,9 @@ func staysDownWhateverHappens() {
 	It("stays down when the second downscaler takes over", func(ctx SpecContext) {
 		why("The one that takes over has to carry on, not start again")
 		needsOwnInstallation()
-		install(ctx, &installation{replicas: "2"})
+		// With the health check, Kubernetes restarts a frozen downscaler at about
+		// the time the other one takes over, so either could be the active one.
+		install(ctx, &installation{replicas: "2", noHealthCheck: true})
 		settles(ctx, everythingDown()...)
 
 		before := snapshot(ctx)
