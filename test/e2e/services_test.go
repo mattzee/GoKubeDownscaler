@@ -151,9 +151,12 @@ func (s service) picksUpChanges(statefulSets []string, change func(ctx context.C
 		s.annotate(ctx, map[string]any{forceDowntime: "true"})
 		waitFor(ctx, scaleTimeout, s.down()...)
 
+		// An operator can wait for these before it looks at the new settings.
+		waitFor(ctx, scaleTimeout, single(podsGone(s.targets...)))
+
 		By("change its settings")
 		Expect(change(ctx)).To(Succeed())
-		settles(ctx, s.down()...)
+		settles(ctx, append(s.down(), single(podsGone(s.targets...)))...)
 
 		s.annotate(ctx, map[string]any{forceDowntime: nil, forceUptime: "true"})
 		waitFor(ctx, scaleTimeout, s.up()...)
